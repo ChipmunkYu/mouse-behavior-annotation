@@ -64,13 +64,60 @@ def test_frame_timestamp_probe_requests_frame_sections(monkeypatch):
     assert captured[0][captured[0].index("-show_entries") + 1].startswith("frame=")
 
 
-def test_source_rejects_non_16_by_9_and_non_30fps_rates():
-    with pytest.raises(UnsupportedDisplaySource, match="16:9"):
-        DisplayProxyProcessor._metrics(_probe(width=640, height=480), output=False)
+def test_source_accepts_non_16_by_9_but_rejects_non_30fps_rates():
+    assert DisplayProxyProcessor._metrics(_probe(width=640, height=480), output=False) == (30.0, 10.0, 300)
     document = _probe()
     document["streams"][0]["r_frame_rate"] = "24/1"
     with pytest.raises(UnsupportedDisplaySource, match="approximately 30fps"):
         DisplayProxyProcessor._metrics(document, output=False)
+
+
+@pytest.mark.parametrize(("width", "height", "expected"), [
+    (1920, 1080, (1280, 720)), (1280, 1024, (900, 720)),
+    (640, 480, (960, 720)), (1000, 1000, (720, 720)),
+    (720, 1280, (404, 720)), (1920, 800, (1280, 532)),
+])
+def test_proxy_dimensions_fit_even_pixel_grid(width, height, expected):
+    document = _probe(width=width, height=height)
+    DisplayProxyProcessor._metrics(document, output=False)
+    assert DisplayProxyProcessor._proxy_dimensions(document) == expected
+    out_width, out_height = expected
+    assert out_width <= 1280 and out_height <= 720
+    assert out_width % 2 == out_height % 2 == 0
+    scale = min(1280 / width, 720 / height)
+    assert abs(out_width - width * scale) < 2
+    assert abs(out_height - height * scale) < 2
+
+
+@pytest.mark.parametrize(("width", "height"), [(0, 720), (1280, -1)])
+def test_source_rejects_invalid_dimensions(width, height):
+    with pytest.raises(UnsupportedDisplaySource, match="positive dimensions"):
+        DisplayProxyProcessor._metrics(_probe(width=width, height=height), output=False)
+
+
+@pytest.mark.parametrize(("width", "height"), [(1, 1000000), (1000000, 1)])
+def test_proxy_rejects_unrepresentable_pixel_grid(width, height):
+    with pytest.raises(UnsupportedDisplaySource, match="pixel grid"):
+        DisplayProxyProcessor._proxy_dimensions(_probe(width=width, height=height))
+
+
+@pytest.mark.parametrize(("width", "height"), [(900, 720), (1280, 720), (898, 720)])
+def test_render_binds_5_by_4_output_to_source_dimensions(monkeypatch, width, height):
+    processor = DisplayProxyProcessor()
+    documents = iter([_probe(width=1280, height=1024), _probe(width=width, height=height)])
+    calls = []
+    monkeypatch.setattr(processor, "probe", lambda _path: next(documents))
+    monkeypatch.setattr(processor, "probe_frame_timestamps", lambda _path: _timestamps())
+    monkeypatch.setattr(processor, "_run", lambda command, *paths: calls.append(command))
+    monkeypatch.setattr(processor, "_validate_faststart", lambda _path: None)
+    if (width, height) == (900, 720):
+        processor.render(input_path="in.mp4", output_path="out.part")
+    else:
+        with pytest.raises(DisplayProxyError, match="profile"):
+            processor.render(input_path="in.mp4", output_path="out.part")
+    filters = calls[0][calls[0].index("-vf") + 1]
+    assert filters.startswith("scale=900:720:flags=lanczos,setsar=1,")
+    assert "pad" not in filters and "crop" not in filters
 
 
 def test_source_metrics_accepts_realistic_30fps_vfr_rates():
@@ -342,12 +389,19 @@ def test_faststart_rejects_truncated_atom(tmp_path):
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
                     reason="local ffmpeg/ffprobe unavailable")
-def test_real_ffmpeg_candidate_round_trip(tmp_path):
+@pytest.mark.parametrize(("size", "dimensions"), [
+    ("320x180", (1280, 720)), ("1280x1024", (900, 720)),
+    ("640x480", (960, 720)), ("720x1280", (404, 720)),
+])
+def test_real_ffmpeg_candidate_round_trip(tmp_path, size, dimensions):
     source, output = tmp_path / "source.mp4", tmp_path / "proxy.part"
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                    "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30:duration=1",
+                    "-f", "lavfi", "-i", f"testsrc=size={size}:rate=30:duration=1",
                     "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source)],
                    shell=False, check=True)
     DisplayProxyProcessor(timeout_seconds=60).render(input_path=str(source),
                                                       output_path=str(output))
     assert output.is_file() and output.stat().st_size > 0
+    video = DisplayProxyProcessor()._video_stream(DisplayProxyProcessor().probe(output))
+    assert (video["width"], video["height"]) == dimensions
+    assert int(video["nb_read_frames"]) == 30

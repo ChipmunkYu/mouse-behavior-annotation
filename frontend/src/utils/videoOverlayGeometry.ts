@@ -14,8 +14,8 @@ export interface VideoOverlayPoint {
 }
 
 export function getVideoOverlayGeometry(
-  element: Pick<HTMLElement, "clientWidth" | "clientHeight"> | null,
-  video: Pick<HTMLVideoElement, "videoWidth" | "videoHeight"> | null,
+  element: Pick<HTMLElement, "clientWidth" | "clientHeight" | "getBoundingClientRect"> | null,
+  video: Pick<HTMLVideoElement, "videoWidth" | "videoHeight" | "getBoundingClientRect"> | null,
   sourceWidth?: number | null,
   sourceHeight?: number | null,
 ): VideoOverlayGeometry | null {
@@ -25,8 +25,17 @@ export function getVideoOverlayGeometry(
   const sourceW = sourceWidth || video.videoWidth;
   const sourceH = sourceHeight || video.videoHeight;
   if (!cssW || !cssH || !sourceW || !sourceH) return null;
-  const scale = Math.min(cssW / sourceW, cssH / sourceH);
-  return { cssW, cssH, sourceW, sourceH, scale, ox: (cssW - sourceW * scale) / 2, oy: (cssH - sourceH * scale) / 2 };
+  const overlayRect = element.getBoundingClientRect();
+  const videoRect = video.getBoundingClientRect();
+  // A min-height on the wrapper can make the overlay taller than the video.
+  // Reuse the same contain transform, but anchor it to the actual video box.
+  const hasVideoRect = videoRect.width > 0 && videoRect.height > 0;
+  const width = hasVideoRect ? videoRect.width : cssW;
+  const height = hasVideoRect ? videoRect.height : cssH;
+  const scale = Math.min(width / sourceW, height / sourceH);
+  const ox = (hasVideoRect ? videoRect.left - overlayRect.left : 0) + (width - sourceW * scale) / 2;
+  const oy = (hasVideoRect ? videoRect.top - overlayRect.top : 0) + (height - sourceH * scale) / 2;
+  return { cssW, cssH, sourceW, sourceH, scale, ox, oy };
 }
 
 export function sourceToOverlay(point: VideoOverlayPoint, geometry: VideoOverlayGeometry): VideoOverlayPoint {

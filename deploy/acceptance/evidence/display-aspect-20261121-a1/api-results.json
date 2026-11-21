@@ -1,0 +1,62 @@
+[
+  {
+    "source_video_id": 82,
+    "video_id": 1,
+    "batch_id": 1,
+    "filename": "clip-1.mp4",
+    "playback_status": "ready",
+    "source_bytes": 170892,
+    "proxy_bytes": 8755,
+    "probe": {
+      "width": 900,
+      "height": 720,
+      "nb_read_frames": "3"
+    },
+    "elapsed_seconds": 1.043
+  },
+  {
+    "source_video_id": 695,
+    "video_id": 2,
+    "batch_id": 2,
+    "filename": "clip-2.mp4",
+    "playback_status": "ready",
+    "source_bytes": 5685493,
+    "proxy_bytes": 144667,
+    "probe": {
+      "width": 900,
+      "height": 720,
+      "nb_read_frames": "203"
+    },
+    "elapsed_seconds": 3.118
+  },
+  {
+    "source_video_id": 696,
+    "video_id": 3,
+    "batch_id": 3,
+    "filename": "clip-3.mp4",
+    "playback_status": "ready",
+    "source_bytes": 5024093,
+    "proxy_bytes": 123642,
+    "probe": {
+      "width": 900,
+      "height": 720,
+      "nb_read_frames": "180"
+    },
+    "elapsed_seconds": 3.115
+  },
+  {
+    "source_video_id": 49,
+    "video_id": 4,
+    "batch_id": 4,
+    "filename": "clip-4.mp4",
+    "playback_status": "ready",
+    "source_bytes": 9792612,
+    "proxy_bytes": 356592,
+    "probe": {
+      "width": 1280,
+      "height": 720,
+      "nb_read_frames": "207"
+    },
+    "elapsed_seconds": 3.845
+  }
+]

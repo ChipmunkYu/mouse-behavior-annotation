@@ -1,0 +1,79 @@
+{
+  "phase": "before",
+  "samples": [
+    {
+      "video_id": 1,
+      "filename": "clip.mp4",
+      "playback": {
+        "advanced": true,
+        "width": 900,
+        "height": 720
+      }
+    },
+    {
+      "video_id": 2,
+      "filename": "clip.mp4",
+      "playback": {
+        "advanced": true,
+        "width": 900,
+        "height": 720
+      }
+    },
+    {
+      "video_id": 3,
+      "filename": "clip.mp4",
+      "playback": {
+        "advanced": true,
+        "width": 900,
+        "height": 720
+      }
+    },
+    {
+      "video_id": 4,
+      "filename": "clip.mp4",
+      "playback": {
+        "advanced": true,
+        "width": 1280,
+        "height": 720
+      }
+    }
+  ],
+  "viewport_checks": [
+    {
+      "viewport": 1440,
+      "object_fit": "contain",
+      "box_error_px": 0,
+      "keypoint_error_px": 0
+    },
+    {
+      "viewport": 800,
+      "object_fit": "contain",
+      "box_error_px": 0,
+      "keypoint_error_px": 0
+    },
+    {
+      "viewport": 430,
+      "object_fit": "contain",
+      "box_error_px": 0,
+      "keypoint_error_px": 0
+    },
+    {
+      "viewport": 280,
+      "object_fit": "contain",
+      "box_error_px": 0,
+      "keypoint_error_px": 0
+    }
+  ],
+  "saved_selection": {
+    "video_id": 2,
+    "selection": {
+      "annotation_id": 1,
+      "category_id": 15,
+      "mouse_ids": [
+        1
+      ],
+      "participant_roles": {}
+    },
+    "reopened": true
+  }
+}

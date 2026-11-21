@@ -91,12 +91,14 @@ class DisplayProxyProcessor:
         self.timeout_seconds = timeout_seconds
 
     def transcode_command(self, input_path: str, output_path: str,
-                          source_avg_frame_rate: object) -> list[str]:
+                          source_avg_frame_rate: object,
+                          dimensions: tuple[int, int] = (1280, 720)) -> list[str]:
         numerator, denominator = _rational_parts(source_avg_frame_rate)
+        width, height = dimensions
         timing_filter = f"settb=expr={denominator}/{numerator},setpts=N"
         return [self.ffmpeg_path, "-hide_banner", "-nostdin", "-y", "-i", input_path,
                 "-map", "0:v:0", "-map_metadata", "-1", "-an", "-vf",
-                f"scale=1280:720:flags=lanczos,setsar=1,{timing_filter}",
+                f"scale={width}:{height}:flags=lanczos,setsar=1,{timing_filter}",
                 "-c:v", "libx264", "-crf", "28", "-preset", "veryfast",
                 "-pix_fmt", "yuv420p", "-g", "30", "-keyint_min", "30",
                 "-sc_threshold", "0", "-vsync", "0", "-enc_time_base", "-1",
@@ -189,7 +191,8 @@ class DisplayProxyProcessor:
         return False
 
     @staticmethod
-    def _metrics(document: dict, *, output: bool) -> tuple[float, float, int]:
+    def _metrics(document: dict, *, output: bool,
+                 dimensions: tuple[int, int] = (1280, 720)) -> tuple[float, float, int]:
         streams = document.get("streams")
         if not isinstance(streams, list):
             raise DisplayProxyError("media probe omitted streams")
@@ -216,7 +219,7 @@ class DisplayProxyProcessor:
             raise DisplayProxyError("media frame count, duration, and FPS are inconsistent")
         if output:
             if (video.get("codec_name") != "h264" or video.get("pix_fmt") != "yuv420p"
-                    or video.get("width") != 1280 or video.get("height") != 720
+                    or (video.get("width"), video.get("height")) != dimensions
                     or document.get("format", {}).get("format_name", "").split(",")[0] not in {"mov", "mp4"}):
                 raise DisplayProxyError("proxy does not match the candidate MP4/H264/yuv420p profile")
         else:
@@ -224,13 +227,27 @@ class DisplayProxyProcessor:
                 width, height = int(video.get("width")), int(video.get("height"))
             except (TypeError, ValueError):
                 raise UnsupportedDisplaySource("candidate profile requires known dimensions") from None
-            if width <= 0 or height <= 0 or width * 9 != height * 16:
-                raise UnsupportedDisplaySource("candidate profile supports only 16:9 input")
+            if width <= 0 or height <= 0:
+                raise UnsupportedDisplaySource("candidate profile requires positive dimensions")
             if not 29.0 <= fps <= 31.0 or not 29.0 <= nominal <= 31.0:
                 raise UnsupportedDisplaySource(
                     "candidate profile supports only approximately 30fps input"
                 )
         return fps, duration, frames
+
+    @staticmethod
+    def _proxy_dimensions(document: dict) -> tuple[int, int]:
+        video = DisplayProxyProcessor._video_stream(document)
+        width, height = int(video["width"]), int(video["height"])
+        # Fit, not fill: no crop or encoded padding. Round down to yuv420p's
+        # even-pixel grid (less than two pixels); keep old 16:9 output unchanged.
+        if width * 720 >= height * 1280:
+            dimensions = (1280, (height * 1280 // width) // 2 * 2)
+        else:
+            dimensions = ((width * 720 // height) // 2 * 2, 720)
+        if min(dimensions) < 2:
+            raise UnsupportedDisplaySource("source aspect ratio cannot fit the proxy pixel grid")
+        return dimensions
 
     @staticmethod
     def _time_base(document: dict) -> float:
@@ -339,6 +356,7 @@ class DisplayProxyProcessor:
         source_avg_frame_rate = self._video_stream(source_document).get("avg_frame_rate")
         source_avg_numerator, source_avg_denominator = _rational_parts(source_avg_frame_rate)
         source_metrics = self._metrics(source_document, output=False)
+        dimensions = self._proxy_dimensions(source_document)
         source_time_base = self._time_base(source_document)
         source_timestamps = self.probe_frame_timestamps(input_path)
         self._validate_timestamps(source_timestamps, source_metrics,
@@ -346,10 +364,10 @@ class DisplayProxyProcessor:
                                   nominal_fps=_fraction(
                                       self._video_stream(source_document).get("r_frame_rate")
                                   ))
-        self._run(self.transcode_command(input_path, output_path, source_avg_frame_rate),
+        self._run(self.transcode_command(input_path, output_path, source_avg_frame_rate, dimensions),
                   input_path, output_path)
         output_document = self.probe(output_path)
-        output_metrics = self._metrics(output_document, output=True)
+        output_metrics = self._metrics(output_document, output=True, dimensions=dimensions)
         output_time_base = self._time_base(output_document)
         output_timestamps = self.probe_frame_timestamps(output_path)
         self._compare_metrics(source_metrics, output_metrics)

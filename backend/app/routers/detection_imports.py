@@ -1295,7 +1295,7 @@ def _complete_heuristic(db, batch, request, membership, assignee_membership_id):
         batch = _require_batch(db, batch_id, project_id)
         if batch.status != "processing" or batch.created_video_id is not None:
             raise HTTPException(409, detail="Import batch state changed concurrently")
-        video = Video(project_id=project_id, filename="clip.mp4", storage_path=batch.video_path,
+        video = Video(project_id=project_id, filename=f"clip-{batch.id}.mp4", storage_path=batch.video_path,
                       source="heuristic", judgment_status="pending", heuristic_input=evidence,
                       source_sha256=evidence["sha256"]["video"], status="uploaded", workflow_status="draft",
                       fps=meta["fps"], width=meta["width"], height=meta["height"],

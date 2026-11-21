@@ -1,0 +1,42 @@
+{
+  "phase": "after",
+  "samples": [
+    {
+      "video_id": 1,
+      "filename": "clip-1.mp4",
+      "playback": {
+        "advanced": true,
+        "width": 900,
+        "height": 720
+      }
+    },
+    {
+      "video_id": 2,
+      "filename": "clip-2.mp4",
+      "playback": {
+        "advanced": true,
+        "width": 900,
+        "height": 720
+      }
+    },
+    {
+      "video_id": 3,
+      "filename": "clip-3.mp4",
+      "playback": {
+        "advanced": true,
+        "width": 900,
+        "height": 720
+      }
+    },
+    {
+      "video_id": 4,
+      "filename": "clip-4.mp4",
+      "playback": {
+        "advanced": true,
+        "width": 1280,
+        "height": 720
+      }
+    }
+  ],
+  "viewport_checks": []
+}

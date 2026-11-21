@@ -1,0 +1,30 @@
+{
+  "status": "passed",
+  "mapping": [
+    {
+      "video_id": 1,
+      "old_name": "clip.mp4",
+      "new_name": "clip-1.mp4"
+    },
+    {
+      "video_id": 2,
+      "old_name": "clip.mp4",
+      "new_name": "clip-2.mp4"
+    },
+    {
+      "video_id": 3,
+      "old_name": "clip.mp4",
+      "new_name": "clip-3.mp4"
+    },
+    {
+      "video_id": 4,
+      "old_name": "clip.mp4",
+      "new_name": "clip-4.mp4"
+    }
+  ],
+  "same_video_ids": true,
+  "non_name_video_fields_unchanged": true,
+  "associated_records_unchanged": true,
+  "reupload": false,
+  "new_batches": false
+}

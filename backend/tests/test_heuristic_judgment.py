@@ -63,6 +63,17 @@ def upload(ctx, headers, pid, content=None, *, complete=True, uppercase_names=Fa
     return bid, r.json()
 
 
+def test_heuristic_video_names_use_stable_batch_id(media_ctx):
+    headers, pid, _cats = setup_project(media_ctx)
+    imported = [upload(media_ctx, headers, pid) for _ in range(2)]
+    with media_ctx.session_factory() as db:
+        for bid, result in imported:
+            video = db.get(Video, result["video_id"])
+            assert video.filename == f"clip-{bid}.mp4"
+            assert db.get(VideoImportBatch, bid).created_video_id == video.id
+        assert imported[0][0] != imported[1][0]
+
+
 def context(state):
     return dict(expected_annotation_revision=state["annotation_revision"],
                 base_detection_import_revision=state["detection_import_revision"], base_identity_revision=state["identity_revision"],
