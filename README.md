@@ -38,16 +38,16 @@ npm run dev
 
 ## 基础 CI
 
-关联工作项：WI-20261207-02。工作流 [Website CI](.github/workflows/ci.yml) 在所有分支 push、面向 `main` 的 pull request 时运行，两个独立 job 使用 `ubuntu-latest`，权限仅为 `contents: read`：
+关联工作项：WI-20261207-02。工作流 [Website CI](.github/workflows/ci.yml) 在所有分支 push、面向 `main` 的 pull request 时运行，两个独立 job 使用 `ubuntu-22.04`，权限仅为 `contents: read`：
 
 - 后端：Python `3.10.12`，在 `backend/` 执行 `python -m pip install -r requirements.txt` 和 `python -m pytest -q tests/`；只收集 `backend/tests/`，不纳入 `scripts/test_report_person_workload.py`。
 - 前端：Node `22`，在 `frontend/` 执行 `npm ci` 和 `npm run build`。
 - Actions 使用已通过 GitHub API 核实存在的 `checkout@v6`、`setup-python@v5`、`setup-node@v7`。
-- 当前 `requirements.txt` 仅含生产依赖，测试依赖另见 `backend/requirements-dev.txt`；本轮按选定命令保留安装范围，首次远端运行用于确认实际结果。
+- 当前 `requirements.txt` 仅含生产依赖；CI 额外执行 `python -m pip install 'pytest>=8,<9' 'httpx2==2.12.0'`，后者沿用 `backend/requirements-dev.txt` 的 TestClient 测试依赖。
 
 运行记录见 [GitHub Actions](https://github.com/ChipmunkYu/mouse-behavior-annotation/actions)。此工作流只测试和构建，不部署服务器。
 
-2026-12-07 首次验证：[run 47691278810](https://github.com/ChipmunkYu/mouse-behavior-annotation/actions/runs/47691278810)（提交 `40067bb`）已结束，前端安装及构建成功；后端在 setup-python 阶段失败：`ubuntu-latest` 实际为 Ubuntu 26.04，未提供 Python `3.10.12` x64。后端安装和测试尚未执行。后续需确认 runner 与 Python 精确版本的兼容选择，并补齐测试依赖安装；本轮保留用户选定配置与测试范围。
+2026-12-07 验证：首次 [run 47691278810](https://github.com/ChipmunkYu/mouse-behavior-annotation/actions/runs/47691278810) 前端成功，后端因 Ubuntu 26.04 未提供 Python `3.10.12` 而 setup 失败。现固定 Ubuntu 22.04、保留 Python `3.10.12` 并补齐测试依赖，等待新一轮远端结果；测试范围保持 `tests/`。
 
 ## 当前边界
 
