@@ -36,6 +36,17 @@ npm run dev
 
 默认入口：前端 `http://localhost:5173`，后端 API `http://127.0.0.1:8000/api`，Swagger `http://127.0.0.1:8000/docs`。Demo 账号 `demo/demo123` 仅供开发使用。
 
+## 基础 CI
+
+关联工作项：WI-20261207-02。工作流 [Website CI](.github/workflows/ci.yml) 在所有分支 push、面向 `main` 的 pull request 时运行，两个独立 job 使用 `ubuntu-latest`，权限仅为 `contents: read`：
+
+- 后端：Python `3.10.12`，在 `backend/` 执行 `python -m pip install -r requirements.txt` 和 `python -m pytest -q tests/`；只收集 `backend/tests/`，不纳入 `scripts/test_report_person_workload.py`。
+- 前端：Node `22`，在 `frontend/` 执行 `npm ci` 和 `npm run build`。
+- Actions 使用已通过 GitHub API 核实存在的 `checkout@v6`、`setup-python@v5`、`setup-node@v7`。
+- 当前 `requirements.txt` 仅含生产依赖，测试依赖另见 `backend/requirements-dev.txt`；本轮按选定命令保留安装范围，首次远端运行用于确认实际结果。
+
+运行记录见 [GitHub Actions](https://github.com/ChipmunkYu/mouse-behavior-annotation/actions)。此工作流只测试和构建，不部署服务器。
+
 ## 当前边界
 
 - 正式项目 ZIP 中，每个 `SubmissionAnnotation` 对应一个独立目录，固定包含 `clip.mp4`、`annotation.json`、`tracks.json`、`metadata.json`；不包含集中式 `annotations.json`、manifest 或 `corrected_tracks/`。
