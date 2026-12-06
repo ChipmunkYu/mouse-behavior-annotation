@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import event
 
 from app.models import ProjectMembership, Video
 from app.routers import videos as videos_module
@@ -52,6 +53,60 @@ def test_create_and_list_video(ctx, login_headers):
     assert (
         ctx.client.get(f"/api/projects/{pid}/videos", headers=alice_headers).status_code == 403
     )
+
+
+def test_list_skips_heuristic_input_through_serialization(ctx, login_headers):
+    headers = login_headers()
+    pid = ctx.client.post("/api/projects", json={"name": "列表轻量查询"}, headers=headers).json()["id"]
+    base = f"/api/projects/{pid}/videos"
+    with ctx.session_factory() as db:
+        mid = db.query(ProjectMembership).filter_by(project_id=pid).one().id
+        rows = [Video(project_id=pid, filename=f"{source}.mp4", source=source,
+                      judgment_status="pending" if source == "heuristic" else None,
+                      heuristic_input={"payload": "x" * 10000} if source == "heuristic" else None)
+                for source in ("manual", "heuristic")]
+        db.add_all(rows)
+        db.commit()
+        manual_id, heuristic_id = [row.id for row in rows]
+        engine = db.get_bind()
+
+    statements = []
+
+    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        for query, expected in (
+            ("", {manual_id, heuristic_id}),
+            ("?source=manual", {manual_id}),
+            ("?source=heuristic&view=unassigned&workflow_status=draft", {heuristic_id}),
+            ("?view=mine", set()),
+        ):
+            statements.clear()
+            response = ctx.client.get(base + query, headers=headers)
+            assert response.status_code == 200, response.text
+            assert {item["id"] for item in response.json()} == expected
+            assert all("heuristic_input" not in item for item in response.json())
+            video_selects = [sql for sql in statements if "FROM videos" in sql]
+            assert len(video_selects) == 1
+            assert all("heuristic_input" not in sql.lower() for sql in statements)
+
+        statements.clear()
+        detail = ctx.client.get(f"{base}/{heuristic_id}", headers=headers)
+        assert detail.status_code == 200
+        assert any("videos.heuristic_input" in sql for sql in statements)
+        claim = ctx.client.post(f"{base}/{heuristic_id}/claim", headers=headers)
+        assert claim.status_code == 200, claim.text
+        assert claim.json()["assignee_membership_id"] == mid
+        statements.clear()
+        mine = ctx.client.get(f"{base}?view=mine&assignee_membership_id={mid}", headers=headers)
+        assert mine.status_code == 200
+        assert [item["id"] for item in mine.json()] == [heuristic_id]
+        assert all("heuristic_input" not in sql.lower() for sql in statements)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
 
 
 def test_unusable_heuristic_hidden_but_history_and_assignment_totals_retained(ctx, login_headers):

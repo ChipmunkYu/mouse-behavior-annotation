@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import FileResponse
 from sqlalchemy import case, func
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from ..auth import AuthContext, authenticate_token, get_auth_context, get_current_user
 from ..assignee_triggers import ASSIGNEE_CONFLICT_DETAIL, is_assignee_write_conflict
@@ -272,7 +272,7 @@ def list_videos(
     access: tuple = Depends(project_access),
     db: Session = Depends(get_db),
 ) -> list[dict]:
-    query = db.query(Video).filter(
+    query = db.query(Video).options(defer(Video.heuristic_input, raiseload=True)).filter(
         Video.project_id == project_id,
         Video.workflow_status != "archived",
         ~((Video.source == "heuristic") & (Video.workflow_status == "unusable")),
