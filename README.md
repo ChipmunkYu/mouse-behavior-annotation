@@ -47,6 +47,8 @@ npm run dev
 
 运行记录见 [GitHub Actions](https://github.com/ChipmunkYu/mouse-behavior-annotation/actions)。此工作流只测试和构建，不部署服务器。
 
+2026-12-07 首次验证：[run 47691278810](https://github.com/ChipmunkYu/mouse-behavior-annotation/actions/runs/47691278810)（提交 `40067bb`）已结束，前端安装及构建成功；后端在 setup-python 阶段失败：`ubuntu-latest` 实际为 Ubuntu 26.04，未提供 Python `3.10.12` x64。后端安装和测试尚未执行。后续需确认 runner 与 Python 精确版本的兼容选择，并补齐测试依赖安装；本轮保留用户选定配置与测试范围。
+
 ## 当前边界
 
 - 正式项目 ZIP 中，每个 `SubmissionAnnotation` 对应一个独立目录，固定包含 `clip.mp4`、`annotation.json`、`tracks.json`、`metadata.json`；不包含集中式 `annotations.json`、manifest 或 `corrected_tracks/`。
