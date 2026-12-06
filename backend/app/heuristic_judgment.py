@@ -67,6 +67,35 @@ def _integer(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def optional_keypoints(points, names, width, height):
+    """Pose is optional; absent slots remain unmeasured, never fabricated coordinates."""
+    if points is None or points == []:
+        return None
+    if not isinstance(points, list) or len(points) > len(names):
+        invalid("Invalid keypoint layout")
+    result = []
+    for point in points:
+        if point is None:
+            point = {}
+        elif isinstance(point, list) and len(point) == 3:
+            point = dict(zip(("x_px", "y_px", "confidence"), point))
+        if not isinstance(point, dict):
+            invalid("Invalid keypoint geometry")
+        x, y = point.get("x_px"), point.get("y_px")
+        confidence = point.get("confidence")
+        confidence = 0 if confidence is None else confidence
+        if (any(value is not None and (not _number(value) or not 0 <= value <= limit)
+                for value, limit in ((x, width), (y, height)))
+                or not _number(confidence) or not 0 <= confidence <= 1):
+            invalid("Invalid keypoint geometry")
+        result.append(dict(x_px=x if y is not None else None, y_px=y if x is not None else None,
+                           confidence=confidence if x is not None and y is not None else 0))
+    if not any(point["x_px"] is not None for point in result):
+        return None
+    result.extend(dict(x_px=None, y_px=None, confidence=0) for _ in range(len(names)-len(result)))
+    return result
+
+
 def source_mapping(metadata, annotation, media):
     source = metadata.get("source")
     if not isinstance(source, dict) or not isinstance(source.get("video_filename"), str) or not source["video_filename"].strip():
@@ -176,18 +205,9 @@ def prepare_input(batch, settings, processor):
                         invalid("Invalid detection")
                     box, points = det.get("box"), det.get("keypoints")
                     if (not isinstance(box, list) or len(box) != 4 or any(not _number(v) for v in box)
-                            or not 0 <= box[0] < box[2] <= media["width"] or not 0 <= box[1] < box[3] <= media["height"]
-                            or not isinstance(points, list) or len(points) != len(names)):
+                            or not 0 <= box[0] < box[2] <= media["width"] or not 0 <= box[1] < box[3] <= media["height"]):
                         invalid("Invalid detection geometry")
-                    normalized_points = []
-                    for point in points:
-                        if isinstance(point, list) and len(point) == 3:
-                            point = dict(zip(("x_px", "y_px", "confidence"), point))
-                        if (not isinstance(point, dict) or any(not _number(point.get(k)) for k in ("x_px", "y_px", "confidence"))
-                                or not 0 <= point["x_px"] <= media["width"] or not 0 <= point["y_px"] <= media["height"]
-                                or not 0 <= point["confidence"] <= 1):
-                            invalid("Invalid keypoint geometry")
-                        normalized_points.append(point)
+                    normalized_points = optional_keypoints(points, names, media["width"], media["height"])
                     tid = det.get("track_id")
                     from .track_ids import is_valid_track_id
                     if not is_valid_track_id(tid) or tid in ids:

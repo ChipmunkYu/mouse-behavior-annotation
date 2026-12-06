@@ -53,6 +53,9 @@ def validate_track_frame(frame: dict, *, expected_frame: int, fps: float,
                 or not (0 <= box[0] < box[2] <= width and 0 <= box[1] < box[3] <= height)):
             raise MediaCommandError("tracks box is outside clip pixels")
         for point in detection.get("keypoints", []):
+            if (isinstance(point, list) and len(point) == 3 and point[:2] == [None, None]
+                    and not isinstance(point[2], bool) and point[2] == 0):
+                continue
             if (not isinstance(point, list) or len(point) != 3
                     or not all(isinstance(value, (int, float)) and math.isfinite(value) for value in point)
                     or not (0 <= point[0] <= width and 0 <= point[1] <= height and 0 <= point[2] <= 1)):
@@ -89,6 +92,9 @@ def transform_detection(raw, track_id: int, crop: tuple[int, int, int, int] | No
         elif isinstance(point, list) and len(point) >= 3:
             x, y, confidence = point[:3]
         else:
+            continue
+        if x is None or y is None:
+            keypoints.append([None, None, 0.0])
             continue
         x, y, confidence = float(x) - ox, float(y) - oy, float(confidence)
         outside = x < 0 or y < 0 or x > width or y > height

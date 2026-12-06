@@ -488,7 +488,7 @@ class ExportWorker:
                         raw = current[0]
                         item = dict(track_id=current.display_track_id,
                                     box=[raw.box[k] for k in ("x1", "y1", "x2", "y2")],
-                                    keypoints=[[p[k] for k in ("x_px", "y_px", "confidence")] for p in raw.keypoints],
+                                    keypoints=[[p[k] for k in ("x_px", "y_px", "confidence")] for p in raw.keypoints or []],
                                     detection_confidence=raw.detection_confidence, class_id=raw.class_id)
                     else:
                         item = transform_detection(current[0], current.display_track_id, plan.crop,

@@ -512,6 +512,9 @@ def _validate_tracks_jsonl(file_path: Path, meta: dict, settings) -> tuple[set[i
                             if not isinstance(k, dict):
                                 errors.append(f"{kctx}: not an object")
                                 continue
+                            if (k.get("x_px") is None and k.get("y_px") is None
+                                    and not isinstance(k.get("confidence"), bool) and k.get("confidence") == 0):
+                                continue  # An explicitly unmeasured pose slot is valid.
                             for kf in ("x_px", "y_px", "confidence"):
                                 kv = k.get(kf)
                                 if kv is None:
@@ -952,6 +955,7 @@ def complete_import_batch(
     batch_id: int,
     request: Request,
     assignee_membership_id: int | None = None,
+    retry_validation: bool = False,
     access: tuple = Depends(project_access),
     db: Session = Depends(get_db),
 ):
@@ -987,20 +991,25 @@ def complete_import_batch(
         raise HTTPException(status_code=409, detail="Import batch is already being processed")
 
     if batch.status == "failed":
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "message": "Import batch previously failed. Create a new batch to retry.",
-                "previous_errors": batch.validation_errors,
-            },
-        )
+        retryable = (retry_validation and batch.source == "heuristic" and batch.created_video_id is None
+                     and isinstance(batch.validation_errors, dict)
+                     and batch.validation_errors.get("code") == "invalid_heuristic_input")
+        if not retryable:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "message": "Import batch previously failed. Create a new batch to retry.",
+                    "previous_errors": batch.validation_errors,
+                },
+            )
 
-    if batch.status != "uploading":
+    if batch.status != "uploading" and not (batch.status == "failed" and retry_validation):
         raise HTTPException(status_code=409, detail="Import batch cannot be completed in its current state")
     from ..media_preflight import check_processor_dependencies
     check_processor_dependencies(request.app.state.media_worker.processor)
     if batch.source == "heuristic":
-        return _complete_heuristic(db, batch, request, membership, assignee_membership_id)
+        return _complete_heuristic(db, batch, request, membership, assignee_membership_id,
+                                   retry_failed=retry_validation)
 
     if batch.video_upload_state != "uploaded" or not batch.video_path:
         raise HTTPException(status_code=400, detail="Video file must be uploaded before completing the batch")
@@ -1266,19 +1275,20 @@ def _build_video_only_response(batch: VideoImportBatch) -> dict:
     }
 
 
-def _complete_heuristic(db, batch, request, membership, assignee_membership_id):
-    from ..heuristic_judgment import prepare_input
+def _complete_heuristic(db, batch, request, membership, assignee_membership_id, *, retry_failed=False):
+    from ..heuristic_judgment import prepare_input, normalized_names
     from ..media import MediaDependencyError
     for role in ("video", "tracks", "metadata", "annotation"):
         if getattr(batch, role + "_upload_state") != "uploaded" or not getattr(batch, role + "_path"):
             raise HTTPException(400, detail="All four heuristic files must be uploaded")
     batch_id, project_id = batch.id, batch.project_id
-    filters = [VideoImportBatch.id == batch_id, VideoImportBatch.status == "uploading",
+    expected_status = "failed" if retry_failed and batch.status == "failed" else "uploading"
+    filters = [VideoImportBatch.id == batch_id, VideoImportBatch.status == expected_status,
                VideoImportBatch.created_video_id.is_(None)]
     filters.extend(getattr(VideoImportBatch, role + "_upload_state") == "uploaded"
                    for role in ("video", "tracks", "metadata", "annotation"))
     if db.query(VideoImportBatch).filter(*filters).update(
-            {"status": "processing", "updated_at": datetime.utcnow()}, synchronize_session=False) != 1:
+            {"status": "processing", "validation_errors": None, "updated_at": datetime.utcnow()}, synchronize_session=False) != 1:
         db.rollback()
         raise HTTPException(409, detail="Import batch state changed concurrently")
     db.commit()
@@ -1286,6 +1296,9 @@ def _complete_heuristic(db, batch, request, membership, assignee_membership_id):
     try:
         db.expire_all()
         batch = _require_batch(db, batch_id, project_id)
+        if expected_status == "failed":
+            for relative in normalized_names(batch):
+                (settings.detection_imports_dir / (relative + ".part")).unlink(missing_ok=True)
         evidence, (meta, frames, detections), tracks_name, meta_name = prepare_input(
             batch, settings, request.app.state.media_worker.processor)
         # First publication is one transaction. No Video exists during validation.
