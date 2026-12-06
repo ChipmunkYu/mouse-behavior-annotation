@@ -47,7 +47,7 @@ npm run dev
 
 运行记录见 [GitHub Actions](https://github.com/ChipmunkYu/mouse-behavior-annotation/actions)。此工作流只测试和构建，不部署服务器。
 
-2026-12-07 验证：首次 [run 47691278810](https://github.com/ChipmunkYu/mouse-behavior-annotation/actions/runs/47691278810) 前端成功，后端因 Ubuntu 26.04 未提供 Python `3.10.12` 而 setup 失败。现固定 Ubuntu 22.04、保留 Python `3.10.12` 并补齐测试依赖，等待新一轮远端结果；测试范围保持 `tests/`。
+2026-12-07 验证：[run 47691759248](https://github.com/ChipmunkYu/mouse-behavior-annotation/actions/runs/47691759248)（提交 `af7e394`）前端 job 成功；后端 Python `3.10.12` setup、生产依赖和测试依赖安装成功，完整 `tests/` 正在运行，测试数与最终结果待完成后核实。Ubuntu 22.04 已解决首次运行的精确 Python 版本安装阻塞，无需改为浮动 `3.10`。
 
 ## 当前边界
 
