@@ -21,6 +21,7 @@ from .display_proxy_processor import (DISPLAY_PROXY_PROFILE_VERSION, DisplayProx
                                       sanitize_error)
 from .display_proxy_observability import error_category, log_display_event
 from .models import BackgroundJob, Video
+from .database_observability import logged_db_job
 from .process_lock import ProcessLock
 
 JOB_TYPE_DISPLAY_PROXY = "display_proxy"
@@ -338,6 +339,7 @@ class DisplayProxyWorker:
             return db.query(Video.id).filter(
                 Video.display_status == "ready", Video.display_path == final.name).first() is not None
 
+    @logged_db_job("display_proxy")
     def _run_claimed(self, job_id: int, token: str, payload: dict) -> None:
         started = time.monotonic()
         temp = final = source = None

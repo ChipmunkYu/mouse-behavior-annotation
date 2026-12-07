@@ -21,6 +21,7 @@ from .cleanup_io import (
 from .import_batch_cleanup import BatchCleanupConflict, cleanup_import_batch
 from .display_proxy_jobs import JOB_TYPE_DISPLAY_PROXY, display_proxy_names
 from .models import Annotation, BackgroundJob, Clip, Video, VideoImportBatch
+from .database_observability import logged_db_job, set_db_job_id
 from .context_cache import CACHE_LOCK, PINNED_KEYS, cache_root, evict_cache
 
 TERMINAL_JOB_STATUSES = ("succeeded", "failed", "cancelled")
@@ -624,6 +625,7 @@ class RetentionCleaner:
             if self._stop.wait(self.settings.cleanup_interval_seconds):
                 return
 
+    @logged_db_job("cleanup")
     def run_once(self, *, now: datetime | None = None) -> dict[str, Any] | None:
         if not self._lock.acquire(blocking=False):
             return None
@@ -637,6 +639,7 @@ class RetentionCleaner:
                 db.commit()
                 db.refresh(job)
                 job_id = job.id
+                set_db_job_id(job_id)
             with self.session_factory() as db:
                 report = run_retention_cleanup(db, self.settings, now=now, current_job_id=job_id)
                 job = db.get(BackgroundJob, job_id)

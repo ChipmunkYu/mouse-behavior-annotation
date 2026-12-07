@@ -28,6 +28,7 @@ from .media_jobs import (WorkerCleanupIncomplete, _cleanup_incomplete_error,
                          _truncate_error,
                          claim_and_render_submission_clip, clip_entities_ready,
                          reset_interrupted_job_clips, resolve_entity_path, stage_submission_input)
+from .database_observability import logged_db_job
 from .models import (BackgroundJob, Clip, DetectionSnapshotState, Project, RawDetection,
                      Submission, SubmissionAnnotation, Video)
 from .submission_media_plan import build_submission_media_plan
@@ -328,6 +329,7 @@ class ExportWorker:
                         reset_interrupted_job_clips(db, job)
             db.commit()
 
+    @logged_db_job("export_or_prewarm")
     def _run_job(self, job_id: int) -> None:
         try:
             with self.session_factory() as db:

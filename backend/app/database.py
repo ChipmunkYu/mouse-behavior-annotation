@@ -5,6 +5,8 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
+from .database_observability import ConnectionObserver
+
 
 class Base(DeclarativeBase):
     pass
@@ -12,11 +14,12 @@ class Base(DeclarativeBase):
 
 engine: Engine | None = None
 SessionLocal: sessionmaker | None = None
+connection_observer: ConnectionObserver | None = None
 
 
 def configure_engine(database_url: str) -> Engine:
     """配置全局引擎与 Session 工厂，必须在首次请求前调用。"""
-    global engine, SessionLocal
+    global engine, SessionLocal, connection_observer
 
     kwargs: dict = {}
     if database_url.startswith("sqlite"):
@@ -27,6 +30,7 @@ def configure_engine(database_url: str) -> Engine:
             kwargs["poolclass"] = StaticPool
 
     engine = create_engine(database_url, **kwargs)
+    connection_observer = ConnectionObserver(engine)
 
     if database_url.startswith("sqlite"):
 
