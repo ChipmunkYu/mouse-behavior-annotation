@@ -91,6 +91,7 @@ export default function VideosPage() {
   const [assigneeFilter, setAssigneeFilter] = useState("");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [batchSelectionSize, setBatchSelectionSize] = useState(10);
   const [batchAssignee, setBatchAssignee] = useState("");
   const [busy, setBusy] = useState(false);
   const [actionId, setActionId] = useState<number | null>(null);
@@ -359,6 +360,13 @@ export default function VideosPage() {
     setBatchDeleteOutcome(null);
   }
 
+  function selectBatch() {
+    if (selectionLocked) return;
+    const ids = selectable.slice(0, batchSelectionSize).map((video) => video.id);
+    setSelected(new Set(ids));
+    announceSelection(`已选择 ${ids.length} 个视频，可调整后点击领取所选`);
+  }
+
   function selectCard(videoId: number, event: MouseEvent<HTMLElement>) {
     if (selectionLocked) return;
     const target = event.target;
@@ -386,7 +394,9 @@ export default function VideosPage() {
     <div className="video-toolbar">
       <input className="input search" type="search" value={query} disabled={batchDeleting} onChange={(e) => setQuery(e.target.value)} placeholder="按文件名搜索…" aria-label="按文件名搜索"/>
       <select id="videos-data-source" className="select source-filter" aria-label="数据来源" value={source} disabled={batchDeleting} onChange={(event) => { setSource(event.target.value as SourceScope); clearSelection(); }}><option value="all">全部来源</option><option value="manual">人工</option><option value="heuristic">启发式</option></select>
-      {view === "unassigned" ? <span className="fixed-filter" aria-label="工作流状态固定为草稿">工作流：草稿</span> : <select className="select workflow-filter" value={workflow} disabled={batchDeleting} onChange={(e) => { setWorkflow(e.target.value); clearSelection("筛选变化后已清除选择"); }} aria-label="工作流状态"><option value="">全部工作流状态</option><option value="draft">草稿</option><option value="submitted">待审核</option><option value="approved">审核通过</option><option value="rejected">已退回</option></select>}{view === "all" ? <select className="select assignee-filter" value={assigneeFilter} disabled={batchDeleting} onChange={(e) => { clearSelection("筛选变化后已清除选择"); if (e.target.value === "unassigned") { setView("unassigned"); setWorkflow(""); setAssigneeFilter(""); } else setAssigneeFilter(e.target.value); }} aria-label="负责人"><option value="">全部负责人</option><option value="unassigned">未分配</option>{assignees.map((m) => <option key={m.membership_id} value={m.membership_id}>{m.username}</option>)}</select> : null}<span className="flex-spacer"/><button className="btn btn-sm toolbar-refresh" disabled={batchDeleting} onClick={() => void load()}>刷新</button></div>
+      {view === "unassigned" ? <span className="fixed-filter" aria-label="工作流状态固定为草稿">工作流：草稿</span> : <select className="select workflow-filter" value={workflow} disabled={batchDeleting} onChange={(e) => { setWorkflow(e.target.value); clearSelection("筛选变化后已清除选择"); }} aria-label="工作流状态"><option value="">全部工作流状态</option><option value="draft">草稿</option><option value="submitted">待审核</option><option value="approved">审核通过</option><option value="rejected">已退回</option></select>}{view === "all" ? <select className="select assignee-filter" value={assigneeFilter} disabled={batchDeleting} onChange={(e) => { clearSelection("筛选变化后已清除选择"); if (e.target.value === "unassigned") { setView("unassigned"); setWorkflow(""); setAssigneeFilter(""); } else setAssigneeFilter(e.target.value); }} aria-label="负责人"><option value="">全部负责人</option><option value="unassigned">未分配</option>{assignees.map((m) => <option key={m.membership_id} value={m.membership_id}>{m.username}</option>)}</select> : null}
+      {memberClaimMode ? <><button type="button" className="btn btn-sm" disabled={selectionLocked || selectable.length === 0} onClick={selectBatch}>批量选中</button><select className="select batch-size-select" aria-label="每批选中数量" value={batchSelectionSize} disabled={selectionLocked} onChange={(event) => setBatchSelectionSize(Number(event.target.value))}>{[5, 10, 20].map((size) => <option key={size} value={size}>每批 {size} 个</option>)}</select></> : null}
+      <span className="flex-spacer"/><button className="btn btn-sm toolbar-refresh" disabled={batchDeleting} onClick={() => void load()}>刷新</button></div>
     <div className="visually-hidden" aria-live="polite" aria-atomic="true">{selectionAnnouncement}</div>
     {canSelect && selected.size > 0 ? memberClaimMode
       ? <div className="batch-bar batch-bar-claim" role="region" aria-label="批量领取" aria-busy={selectionLocked}><b className="batch-count">已选 {selected.size} 个</b><div className="batch-actions"><button className="btn btn-primary btn-sm" disabled={selectionLocked} onClick={() => void applyBatchClaim()}>{busy ? "领取中…" : "领取所选"}</button><button className="btn btn-sm" disabled={selectionLocked} onClick={() => clearSelection()}>取消选择</button></div></div>
@@ -412,7 +422,7 @@ export default function VideosPage() {
       {batchDeleteOutcome.failures.length ? <ul>{batchDeleteOutcome.failures.map((failure, index) => <li key={`${index}-${failure.filename}`}><b>{failure.filename}</b>：{failure.message}</li>)}</ul> : null}
     </div> : null}
     {videos === null ? <Loading text="加载视频…" /> : displayed.length === 0 ? <Card><EmptyState title={view === "mine" ? "暂无我的任务" : view === "unassigned" ? "暂无待领取视频" : "没有匹配的视频"} hint={view === "mine" ? "可到「待领取」领取未分配视频；你仍可在「全部」进入其他视频。" : view === "unassigned" ? "当前没有未分配的草稿视频。" : "调整搜索或筛选条件。"}/></Card> : <>
-      {selectable.length > 0 ? <div className="selection-tools"><label className="select-all"><input ref={selectAllRef} type="checkbox" checked={visibleSelectedCount === selectable.length} disabled={selectionLocked} onChange={toggleAll} aria-label={selectAllAriaLabel}/> <span>{selectAllLabel}</span></label>{marquee.interactionEnabled ? <span className="selection-hint">拖动框选 · Shift 追加 · Ctrl/Cmd 切换</span> : null}</div> : null}
+      {selectable.length > 0 && (!memberClaimMode || marquee.interactionEnabled) ? <div className="selection-tools">{!memberClaimMode ? <label className="select-all"><input ref={selectAllRef} type="checkbox" checked={visibleSelectedCount === selectable.length} disabled={selectionLocked} onChange={toggleAll} aria-label={selectAllAriaLabel}/> <span>{selectAllLabel}</span></label> : null}{marquee.interactionEnabled ? <span className="selection-hint">拖动框选 · Shift 追加 · Ctrl/Cmd 切换</span> : null}</div> : null}
       <div ref={marquee.gridRef} className={`video-grid ${marquee.interactionEnabled ? "selection-enabled" : ""}`} tabIndex={marquee.interactionEnabled ? 0 : -1} aria-label={canSelect ? memberClaimMode ? "可批量领取的视频列表" : view === "unassigned" ? "可批量分配的视频列表" : view === "all" ? "可选择操作的视频列表" : "可批量改派的视频列表" : "视频列表"} {...marquee.gridPointerHandlers}>{displayed.map((v) => { const assignable = !selectionLocked && canSelect && (view === "all" ? true : view === "unassigned" ? v.workflow_status === "draft" : ["draft", "rejected"].includes(v.workflow_status)); const mine = v.assignee_membership_id === project?.membership_id; return <article key={v.id} data-video-id={v.id} data-video-selectable={assignable ? "true" : "false"} onClick={assignable ? (event) => selectCard(v.id, event) : undefined} className={`card video-card ${selected.has(v.id) ? "selected" : ""}`}>
         {canSelect ? <label className="card-select" title={assignable ? `${cardSelectionVerb}视频` : selectionLocked ? "操作进行中，暂不能更改选择" : "当前状态不可选择"}><input type="checkbox" checked={selected.has(v.id)} disabled={!assignable} onChange={() => toggleOne(v.id)} aria-label={`${cardSelectionVerb}：${v.filename}`}/></label> : null}
         <div className="thumb" aria-hidden="true">{canPlayVideo(v.playback_status) ? "▶" : v.playback_status === "pending" ? "⟳" : "▢"}</div><div className="name" data-selection-copy title={v.filename}>{v.filename}</div>
