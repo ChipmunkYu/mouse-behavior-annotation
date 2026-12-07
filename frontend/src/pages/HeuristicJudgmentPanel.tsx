@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useBlocker, useSearchParams } from "react-router-dom";
-import { commitIdentityEdit, createVideoReview, getBehaviorReviewState, getCorrectedTracks, getIdentityEditHistory, getJudgment, listCategories, putBehaviorDecision, putJudgment, revertIdentityEdit, submitVideoForReview, withdrawVideo } from "../api";
+import { Link, useBlocker, useNavigate, useSearchParams } from "react-router-dom";
+import { commitIdentityEdit, createVideoReview, getBehaviorReviewState, getCorrectedTracks, getIdentityEditHistory, getJudgment, listCategories, listVideos, putBehaviorDecision, putJudgment, revertIdentityEdit, submitVideoForReview, withdrawVideo } from "../api";
 import { ApiError } from "../api/client";
 import type { Category, CorrectedTrackSummary, IdentityEditCheckRequest, IdentityEditCheckResponse, Judgment, JudgmentSelectionInput, JudgmentVersions, Project, Video } from "../api/types";
 import { Card, EmptyState, Loading, WorkflowBadge } from "../components/ui";
@@ -182,6 +182,7 @@ export default function HeuristicJudgmentPanel({ projectId: pid, video, project,
   const [roles, setRoles] = useState<Record<string, number[]>>({});
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [nextLoading, setNextLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reviewFeedback, setReviewFeedback] = useState("");
@@ -200,6 +201,7 @@ export default function HeuristicJudgmentPanel({ projectId: pid, video, project,
   const attachVideo = useCallback((element: HTMLVideoElement | null) => { (videoRef as { current: HTMLVideoElement | null }).current = element; setVideoElement(element); }, []);
   const participantTrackHandler = useRef<((id: number) => void) | null>(null);
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const initialSeekDone = useRef(false);
   const mounted = useRef(true);
   const loadGeneration = useRef(0);
@@ -321,6 +323,29 @@ export default function HeuristicJudgmentPanel({ projectId: pid, video, project,
     if (!mounted.current) return;
     applyJudgment(value); setNotice(message);
     await onChanged?.();
+  }
+
+  async function nextPending() {
+    if (review || disabled || !contextReady || busy || preview || actionLock.current || blocker.state === "blocked") return;
+    actionLock.current = true; setNextLoading(true); setError(null); setNotice(null);
+    const generation = loadGeneration.current;
+    try {
+      const videos = await listVideos(pid, { view: "mine", source: "heuristic" });
+      if (!mounted.current || generation !== loadGeneration.current) return;
+      const index = videos.findIndex((item) => item.id === video.id);
+      const ordered = [...videos.slice(index + 1), ...videos.slice(0, index + 1)];
+      const target = ordered.find((item) => item.id !== video.id && item.source === "heuristic" && (
+        (item.workflow_status === "draft" && (item.judgment_status === "pending" || item.judgment_status === "usable")) ||
+        (item.workflow_status === "rejected" && item.judgment_status === "usable")
+      ));
+      if (target) navigate(`/projects/${pid}/annotate/${target.id}`);
+      else setNotice("已领取的任务中没有其他待判断片段");
+    } catch (error) {
+      if (mounted.current && generation === loadGeneration.current) setError(`获取下一个待判断片段失败，请重试；${error instanceof Error ? error.message : "请求失败"}`);
+    } finally {
+      actionLock.current = false;
+      if (mounted.current) setNextLoading(false);
+    }
   }
 
   function changed(patch: Partial<JudgmentDraft>) {
@@ -454,13 +479,13 @@ export default function HeuristicJudgmentPanel({ projectId: pid, video, project,
         {category ? <ParticipantChoices key={`${category.id}:${dataVersion}`} category={category} tracks={tracks} onTrackHandler={participantTrackHandler} mouseIds={mouseIds} roles={roles} disabled={!canEdit || busy || preview != null} onMouseIds={(ids) => { setMouseIds(ids); changed({ mouseIds: ids }); }} onRoles={(value) => { setRoles(value); changed({ roles: value }); }} /> : null}
       </fieldset>
       {canEdit ? <><div className="field-hint" role="status">{busy ? "保存中…" : selectionError ?? (dirty ? "有未保存的修改" : "类别及参与关系已选择")}</div>{review && submitted ? <button className="btn btn-primary" disabled={busy || !!selectionError || preview != null} onClick={() => void saveUsable()}>保存修改并刷新快照</button> : null}{dirty ? <div className="judgment-actions">{!submitted ? <button className="btn" disabled={busy || !!selectionError || preview != null} onClick={() => void saveUsable()}>保存修改</button> : null}<button className="btn" disabled={busy} onClick={() => applyJudgment(judgment)}>放弃未保存修改</button></div> : null}</> : <p className="field-hint">{readOnlyMessage}</p>}
-      {!review && submitted ? <div className="judgment-actions"><button className="btn" disabled={busy} onClick={() => void (async () => { if (!await confirm({ title: "撤回本次提交？", message: "未完成期间可以撤回后重新判断；旧快照与决定会保留。", confirmLabel: "撤回提交" })) return; await run(async () => { await withdrawVideo(pid, video.id, judgmentVersions(judgment)); await load(); await onChanged?.(); }); })()}>撤回提交</button>{project?.can_review ? <Link className="btn" to={`/projects/${pid}/review?video=${video.id}`}>进入复核</Link> : null}</div> : null}
       </div> : <div id={`${tabPrefix}-identity-panel`} className="workspace-panel" role="tabpanel" aria-labelledby={`${tabPrefix}-identity-tab`}>
     {canEdit ? <>
       <IdentityPanel restricted tracks={identityTracks} selected={identityIds} frame={frame} search={identitySearch} showAll={showAllTracks} busy={busy || dirty || preview != null} canRevertIdentity={lastEditId != null} undoBoundary={dirty ? "请先在行为信息中保存参与关系，再修正 ID。" : "只影响当前片段；预览后确认执行。"} onSearch={setIdentitySearch} onShowAll={setShowAllTracks} onToggle={toggleIdentityTrack} onSplit={() => void previewIdentity("split")} onMerge={() => void previewIdentity("merge")} onRevertIdentity={() => void run(async () => { if (!canEdit || lastEditId == null) return; await revertIdentityEdit(pid, video.id, lastEditId, judgmentVersions(judgment)); await load(); await onChanged?.(); setNotice("已撤销最近 ID 修正。"); })} />
       {preview ? <div className="judgment-identity-preview"><b>{preview.result.operation === "split" ? `将从帧 ${preview.request.frame} 拆为 Track ${preview.result.new_display_track_id ?? "待分配"}` : `将合并为 Track ${preview.result.retained_display_track_id ?? "待确认"}`}</b><p>{preview.result.message}</p>{preview.result.participant_confirmation_required ? <><p>参与关系有歧义，请明确操作后的参与鼠与角色（类别不变）。</p>{category ? <ParticipantChoices key={`preview:${category.id}`} category={category} tracks={identityOptions.map((id) => tracks.find((track) => track.display_track_id === id) ?? { display_track_id: id, detection_count: 0 })} mouseIds={confirmedIds} roles={confirmedRoles} disabled={busy} onMouseIds={(ids) => { setConfirmedIds(ids); setExplicitConfirmation(false); }} onRoles={(value) => { setConfirmedRoles(value); setExplicitConfirmation(false); }} /> : null}<label><input type="checkbox" checked={explicitConfirmation} disabled={busy || !!judgmentSelectionError(category, confirmedIds, confirmedRoles)} onChange={(event) => setExplicitConfirmation(event.target.checked)} />我已核对并确认操作后的参与关系</label></> : null}<div className="judgment-actions"><button className="btn btn-primary" disabled={busy || (preview.result.participant_confirmation_required && (!explicitConfirmation || !category))} onClick={() => void run(async () => { await commitIdentityEdit(pid, video.id, { ...preview.request, ...(preview.result.participant_confirmation_required && category ? { confirmed_selection: judgmentSelection(category, confirmedIds, confirmedRoles) } : {}) }); setIdentityIds([]); await load(); await onChanged?.(); setNotice(submitted ? "ID 已修正，新快照已生成，请重新裁决。" : "ID 与参与关系已同步更新。"); })}>确认执行</button><button className="btn" disabled={busy} onClick={() => setPreview(null)}>取消预览</button></div></div> : null}
     </> : <p className="field-hint">{readOnlyMessage}</p>}
       </div>}
+      {!review ? <div className="judgment-actions">{submitted ? <><button className="btn" disabled={busy || nextLoading} onClick={() => void (async () => { if (!await confirm({ title: "撤回本次提交？", message: "未完成期间可以撤回后重新判断；旧快照与决定会保留。", confirmLabel: "撤回提交" })) return; await run(async () => { await withdrawVideo(pid, video.id, judgmentVersions(judgment)); await load(); await onChanged?.(); }); })()}>撤回提交</button>{project?.can_review ? <Link className="btn" to={`/projects/${pid}/review?video=${video.id}`}>进入复核</Link> : null}</> : null}<button type="button" className="btn" disabled={disabled || !contextReady || busy || preview != null || nextLoading || blocker.state === "blocked"} aria-label="下一个待判断" aria-busy={nextLoading} onClick={() => void nextPending()}>{nextLoading ? "查找中…" : "下一个待判断"}</button></div> : null}
     </aside>
     </div>
   </div>;

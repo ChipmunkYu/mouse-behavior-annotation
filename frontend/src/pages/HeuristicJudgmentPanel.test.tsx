@@ -7,7 +7,7 @@ import type { Category, CorrectedTrackSummary, Judgment, Project, Video } from "
 import { ApiError } from "../api/client";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const mocks = vi.hoisted(() => ({ getCurrentDetectionImport: vi.fn(), getDetections: vi.fn(), getJudgment: vi.fn(), listCategories: vi.fn(), getCorrectedTracks: vi.fn(), getIdentityEditHistory: vi.fn(), putJudgment: vi.fn(), submitVideoForReview: vi.fn(), withdrawVideo: vi.fn(), checkIdentityEdit: vi.fn(), commitIdentityEdit: vi.fn(), revertIdentityEdit: vi.fn(), confirm: vi.fn(), overlay: vi.fn(), media: vi.fn(), getBehaviorReviewState: vi.fn(), putBehaviorDecision: vi.fn(), createVideoReview: vi.fn() }));
+const mocks = vi.hoisted(() => ({ listVideos: vi.fn(), getCurrentDetectionImport: vi.fn(), getDetections: vi.fn(), getJudgment: vi.fn(), listCategories: vi.fn(), getCorrectedTracks: vi.fn(), getIdentityEditHistory: vi.fn(), putJudgment: vi.fn(), submitVideoForReview: vi.fn(), withdrawVideo: vi.fn(), checkIdentityEdit: vi.fn(), commitIdentityEdit: vi.fn(), revertIdentityEdit: vi.fn(), confirm: vi.fn(), overlay: vi.fn(), media: vi.fn(), getBehaviorReviewState: vi.fn(), putBehaviorDecision: vi.fn(), createVideoReview: vi.fn() }));
 vi.mock("../api", () => mocks);
 vi.mock("../media", () => ({ useMediaSource: (input: { videoId: number | null }) => { mocks.media(input); return { status: input.videoId == null ? "idle" : "ready", reload: vi.fn(), cancel: vi.fn() }; } }));
 vi.mock("../components/ConfirmDialog", () => ({ useConfirm: () => [null, mocks.confirm] }));
@@ -24,7 +24,12 @@ let root: Root;
 let container: HTMLDivElement;
 
 async function render(review = false, onChanged = vi.fn().mockResolvedValue(undefined)) {
-  await act(async () => root.render(<RouterProvider router={createMemoryRouter([{ path: "/", element: <HeuristicJudgmentPanel projectId={1} video={video} project={project} review={review} onChanged={onChanged} /> }])} />));
+  const router = createMemoryRouter([
+    { path: "/", element: <HeuristicJudgmentPanel projectId={1} video={video} project={project} review={review} onChanged={onChanged} /> },
+    { path: "/projects/:projectId/annotate/:videoId", element: <div>下一个判断页</div> },
+  ]);
+  await act(async () => root.render(<RouterProvider router={router} />));
+  return router;
 }
 async function click(text: string) {
   const button = [...container.querySelectorAll("button")].find((item) => item.textContent === text);
@@ -50,8 +55,14 @@ async function feedback(value: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  // jsdom AbortSignal is not accepted by Node's Request; these routes have no loaders to abort.
+  const NativeRequest = globalThis.Request;
+  vi.stubGlobal('Request', class extends NativeRequest {
+    constructor(input: RequestInfo | URL, init?: RequestInit) { super(input, { ...init, signal: undefined }); }
+  });
   container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
   mocks.getJudgment.mockResolvedValue(pending());
+  mocks.listVideos.mockResolvedValue([]);
   mocks.listCategories.mockResolvedValue([unordered, roleBased]);
   mocks.getCorrectedTracks.mockResolvedValue({ items: [{ display_track_id: 12 }, { display_track_id: 31 }], pages: 1 });
   mocks.getIdentityEditHistory.mockResolvedValue([]);
@@ -126,6 +137,144 @@ describe('初始建议安全预填', () => {
     const value: Judgment = { ...pending(), input: { ...pending().input, behavior: 'nose_head_contact', actor_id: 12, target_id: 31 } };
     expect(initialJudgmentDraft(value, [contact], tracks.filter((track) => track.display_track_id !== 12))).toEqual({ categoryId: 913, mouseIds: [31], roles: { 'arbitrary-target-uuid': [31] } });
     expect(draft({ actor_id: 31, target_id: 12 }, [{ ...contact, role_definitions: contact.role_definitions.map((role) => ({ ...role, name: '未知角色' })) }]).roles).toEqual({});
+  });
+});
+
+describe("下一个待判断", () => {
+  const candidate = (id: number, patch: Partial<Video> = {}): Video => ({ ...video, id, ...patch });
+  const nextButton = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === '下一个待判断')!;
+  const expectNoWrites = () => {
+    expect(mocks.putJudgment).not.toHaveBeenCalled();
+    expect(mocks.submitVideoForReview).not.toHaveBeenCalled();
+    expect(mocks.withdrawVideo).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+  };
+
+  it.each([
+    ['draft', 'pending'], ['draft', 'usable'], ['rejected', 'usable'],
+  ] as const)('每次新鲜读取mine heuristic，按接口顺序选择后续%s+%s而不按ID/日期重排', async (workflow_status, judgment_status) => {
+    mocks.getJudgment.mockResolvedValue(reviewJudgment());
+    mocks.listVideos.mockResolvedValue([candidate(900), video, candidate(77, { workflow_status, judgment_status, created_at: '2020-01-01' }), candidate(5, { created_at: '2030-01-01' })]);
+    const router = await render();
+    expect(mocks.listVideos).not.toHaveBeenCalled();
+    expect(nextButton().closest('.judgment-actions')?.textContent).toContain('撤回提交进入复核');
+    await click('下一个待判断');
+    expect(mocks.listVideos).toHaveBeenCalledExactlyOnceWith(1, { view: 'mine', source: 'heuristic' });
+    expect(router.state.location.pathname).toBe('/projects/1/annotate/77');
+    expectNoWrites();
+  });
+
+  it('末尾回绕，排除自身、非启发式、终态以及非法判断状态组合', async () => {
+    mocks.listVideos.mockResolvedValue([
+      candidate(10, { workflow_status: 'submitted', judgment_status: 'usable' }),
+      candidate(11, { workflow_status: 'approved', judgment_status: 'usable' }),
+      candidate(12, { workflow_status: 'unusable', judgment_status: 'unusable' }),
+      candidate(13, { source: 'manual' }),
+      candidate(14, { judgment_status: 'unusable' }),
+      candidate(15, { workflow_status: 'rejected', judgment_status: 'pending' }),
+      candidate(16, { judgment_status: null }),
+      candidate(17, { workflow_status: 'archived' }),
+      candidate(20, { workflow_status: 'rejected', judgment_status: 'usable' }), video,
+    ]);
+    const router = await render();
+    await click('下一个待判断');
+    expect(router.state.location.pathname).toBe('/projects/1/annotate/20');
+    expectNoWrites();
+  });
+
+  it('当前项不在最新列表时从列表开头找', async () => {
+    mocks.listVideos.mockResolvedValue([candidate(23), candidate(22)]);
+    const router = await render();
+    await click('下一个待判断');
+    expect(router.state.location.pathname).toBe('/projects/1/annotate/23');
+  });
+
+  it.each([{ videos: [] }, { videos: [video, candidate(9, { workflow_status: 'submitted', judgment_status: 'usable' })] }])('无其他候选不跳页，提示后再次点击会重新查询', async ({ videos }) => {
+    mocks.listVideos.mockResolvedValueOnce(videos).mockResolvedValueOnce([video, candidate(8)]);
+    const router = await render();
+    await click('下一个待判断');
+    expect(router.state.location.pathname).toBe('/');
+    expect(container.querySelector('[role="status"].ok-box')?.textContent).toBe('已领取的任务中没有其他待判断片段');
+    expect(nextButton().disabled).toBe(false);
+    await click('下一个待判断');
+    expect(mocks.listVideos).toHaveBeenCalledTimes(2);
+    expect(router.state.location.pathname).toBe('/projects/1/annotate/8');
+    expectNoWrites();
+  });
+
+  it('请求失败保留页面和草稿，可重试；loading禁用且双击不重入', async () => {
+    let reject!: (error: Error) => void;
+    mocks.listVideos.mockImplementationOnce(() => new Promise<Video[]>((_resolve, fail) => { reject = fail; })).mockResolvedValueOnce([candidate(8)]);
+    const router = await render();
+    await selectCategory(7);
+    const button = nextButton();
+    await act(async () => { button.click(); button.click(); });
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.textContent).toBe('查找中…');
+    expect(mocks.listVideos).toHaveBeenCalledOnce();
+    await act(async () => reject(new Error('网络中断')));
+    expect(router.state.location.pathname).toBe('/');
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('获取下一个待判断片段失败，请重试；网络中断');
+    expect(container.querySelector('select')?.value).toBe('7');
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute('aria-busy')).toBe('false');
+    await click('下一个待判断');
+    expect(router.state.blockers.values().next().value?.state).toBe('blocked');
+    expect(mocks.listVideos).toHaveBeenCalledTimes(2);
+    expectNoWrites();
+  });
+
+  it.each(['draft', 'rejected'])('%s脏状态沿用blocker：继续编辑取消跳转，重试后放弃并离开', async (workflow_status) => {
+    mocks.getJudgment.mockResolvedValue({ ...reviewJudgment(), workflow_status, submission_id: null });
+    mocks.listVideos.mockResolvedValue([video, candidate(8)]);
+    const router = await render();
+    await selectCategory(8);
+    await click('下一个待判断');
+    expect(router.state.location.pathname).toBe('/');
+    expect(router.state.blockers.values().next().value?.state).toBe('blocked');
+    expect(nextButton().disabled).toBe(true);
+    expect(container.textContent).toContain('判断尚未保存。');
+    await click('继续编辑');
+    expect(router.state.location.pathname).toBe('/');
+    expect(container.querySelector('select')?.value).toBe('8');
+    expect(nextButton().disabled).toBe(false);
+    await click('下一个待判断');
+    await click('放弃并离开');
+    expect(router.state.location.pathname).toBe('/projects/1/annotate/8');
+    expect(mocks.listVideos).toHaveBeenCalledTimes(2);
+    expectNoWrites();
+  });
+
+  it('保存busy时禁用，不发列表请求', async () => {
+    let resolve!: (value: Judgment) => void;
+    mocks.putJudgment.mockImplementationOnce(() => new Promise<Judgment>((done) => { resolve = done; }));
+    await render(); await selectCategory(7); await checkTrack(12);
+    await click('保存修改');
+    expect(nextButton().disabled).toBe(true);
+    await click('下一个待判断');
+    expect(mocks.listVideos).not.toHaveBeenCalled();
+    await act(async () => resolve({ ...pending(), judgment_status: 'usable' }));
+    expect(nextButton().disabled).toBe(false);
+  });
+
+  it('身份预览期间禁用；取消预览后恢复', async () => {
+    mocks.checkIdentityEdit.mockResolvedValue({ operation: 'merge', retained_display_track_id: 12 });
+    await render(); await click('Track 修正');
+    await act(async () => container.querySelectorAll<HTMLButtonElement>('.identity-track').forEach((button) => button.click()));
+    await click('Merge 所选');
+    expect(nextButton().disabled).toBe(true);
+    await click('下一个待判断');
+    await click('取消预览'); await click('行为信息');
+    expect(nextButton().disabled).toBe(false);
+    expect(mocks.listVideos).not.toHaveBeenCalled();
+  });
+
+  it('复核页不显示', async () => {
+    mocks.getJudgment.mockResolvedValue(reviewJudgment());
+    await render(true);
+    expect(nextButton()).toBeUndefined();
+    expect(mocks.listVideos).not.toHaveBeenCalled();
   });
 });
 
