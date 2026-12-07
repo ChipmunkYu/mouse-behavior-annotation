@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 from .behavior_review import approved_snapshots, find_canonical_clip
 from .media import MediaCommandError, MediaProcessor
 from .models import Annotation, BackgroundJob, Clip, Submission, SubmissionAnnotation, Video
+from .database_observability import logged_db_job
 from .submission_service import validate_snapshot_integrity, validate_storage_key
 from .submission_media_plan import build_submission_media_plan
 from .file_identity import FileIdentity, stream_identity
@@ -905,6 +906,7 @@ class MediaWorker:
 
     # ---------- 任务执行 ----------
 
+    @logged_db_job("media")
     def _run_job(self, job_id: int) -> None:
         try:
             self._run_job_impl(job_id)

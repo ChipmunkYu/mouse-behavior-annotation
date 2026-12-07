@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from . import database as db_mod
+from .database_observability import DatabaseRequestContext
 from . import models  # noqa: F401  确保表注册到 Base.metadata
 from . import seed
 from .config import Settings, get_settings
@@ -71,6 +72,7 @@ def create_app(
     if not s.is_production:
         db_mod.ensure_schema(s.resolved_database_url)
     configure_display_proxy_observability()
+    connection_observer = db_mod.connection_observer
 
     with db_mod.SessionLocal() as db:
         seed.ensure_demo_user(db, s)
@@ -114,6 +116,9 @@ def create_app(
             logging.getLogger(__name__).error("%s", exc)
         # ExitStack also rolls back already-started workers when a later startup fails.
         with ExitStack() as startup:
+            connection_observer.configure(s.data_dir)
+            startup.callback(connection_observer.stop)
+            connection_observer.start()
             # 删除恢复必须先于 worker 恢复/调度，避免残留文件被重新消费或发布。
             delete_recovery = video_delete_service.recover()
             if any(not result.ok for result in delete_recovery):
@@ -142,7 +147,9 @@ def create_app(
     app.state.video_operation_gate = video_operation_gate
     app.state.video_delete_service = video_delete_service
     app.state.display_proxy_worker = display_worker
+    app.state.connection_observer = connection_observer
     app.add_middleware(MediaUploadGate)
+    app.add_middleware(DatabaseRequestContext, observer=connection_observer)
 
     @app.exception_handler(MediaDependencyError)
     async def media_dependency_unavailable(_request, exc):
