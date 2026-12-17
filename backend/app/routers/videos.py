@@ -15,11 +15,11 @@ from typing import Literal
 import jwt
 import anyio
 from anyio import to_thread
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import case, func
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, defer, selectinload
 
 from ..auth import AuthContext, authenticate_token, get_auth_context, get_current_user
 from ..assignee_triggers import ASSIGNEE_CONFLICT_DETAIL, is_assignee_write_conflict
@@ -61,6 +61,7 @@ from ..schemas import (
     VideoClaimsResponse,
     VideoCreate,
     VideoOut,
+    VideoPageOut,
     StreamTicketResponse,
 )
 
@@ -261,18 +262,8 @@ def _committed_upload_is_visible(
         return False
 
 
-@router.get("/api/projects/{project_id}/videos", response_model=list[VideoOut])
-def list_videos(
-    project_id: int,
-    request: Request,
-    view: Literal["mine", "unassigned", "all"] = "all",
-    source: Literal["all", "manual", "heuristic"] = "all",
-    workflow_status: str | None = None,
-    assignee_membership_id: int | None = None,
-    access: tuple = Depends(project_access),
-    db: Session = Depends(get_db),
-) -> list[dict]:
-    query = db.query(Video).options(defer(Video.heuristic_input, raiseload=True)).filter(
+def _video_list_query(db, project_id, access, view, source, workflow_status, assignee_membership_id):
+    query = db.query(Video).filter(
         Video.project_id == project_id,
         Video.workflow_status != "archived",
         ~((Video.source == "heuristic") & (Video.workflow_status == "unusable")),
@@ -290,8 +281,46 @@ def list_videos(
         query = query.filter(Video.workflow_status == workflow_status)
     if assignee_membership_id is not None:
         query = query.filter(Video.assignee_membership_id == assignee_membership_id)
+    return query
+
+
+@router.get("/api/projects/{project_id}/videos", response_model=list[VideoOut])
+def list_videos(
+    project_id: int, request: Request,
+    view: Literal["mine", "unassigned", "all"] = "all",
+    source: Literal["all", "manual", "heuristic"] = "all",
+    workflow_status: str | None = None, assignee_membership_id: int | None = None,
+    access: tuple = Depends(project_access), db: Session = Depends(get_db),
+) -> list[dict]:
+    """保留标注导航/审核/片段筛选的数组契约；视频库使用page接口。"""
+    query = _video_list_query(db, project_id, access, view, source, workflow_status, assignee_membership_id)
+    query = query.options(defer(Video.heuristic_input, raiseload=True))
     return [public_video(video, request.app.state.settings)
             for video in query.order_by(Video.created_at.desc()).all()]
+
+
+@router.get("/api/projects/{project_id}/videos/page", response_model=VideoPageOut)
+def list_video_page(
+    project_id: int, request: Request,
+    view: Literal["mine", "unassigned", "all"] = "mine",
+    source: Literal["all", "manual", "heuristic"] = "all",
+    workflow_status: str | None = None, assignee_membership_id: int | None = None,
+    page: int = Query(1, ge=1, le=1000000), page_size: int = Query(50, ge=1, le=100),
+    q: str = Query("", max_length=200),
+    access: tuple = Depends(project_access), db: Session = Depends(get_db),
+):
+    from .media import media_status_for_videos
+    query = _video_list_query(db, project_id, access, view, source, workflow_status, assignee_membership_id)
+    if q.strip():
+        query = query.filter(Video.filename.contains(q.strip(), autoescape=True))
+    total = query.with_entities(func.count(Video.id)).scalar()
+    rows = query.options(defer(Video.heuristic_input, raiseload=True),
+        selectinload(Video.assignee).selectinload(ProjectMembership.user)).order_by(
+        Video.created_at.desc(), Video.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    summaries = media_status_for_videos(db, [v for v in rows if v.workflow_status == "approved"],
+                                      request.app.state.settings)
+    items = [dict(public_video(v, request.app.state.settings), media_status=summaries.get(v.id)) for v in rows]
+    return dict(items=items, total=total, page=page, page_size=page_size)
 
 
 @router.post("/api/projects/{project_id}/videos", response_model=VideoOut, status_code=201)

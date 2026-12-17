@@ -667,6 +667,17 @@ class MediaStatusOut(BaseModel):
     latest_job: Optional[JobOut] = None
 
 
+class VideoPageItemOut(VideoOut):
+    media_status: Optional[MediaStatusOut] = None
+
+
+class VideoPageOut(BaseModel):
+    items: list[VideoPageItemOut]
+    total: int
+    page: int
+    page_size: int
+
+
 # ---------- 跨视频片段库（批次 5） ----------
 class ClipItem(BaseModel):
     """库中的一条审核通过标注及其不透明媒体资源键。"""

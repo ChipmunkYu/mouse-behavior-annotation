@@ -53,6 +53,8 @@ export type VideoCreateInput = Schemas["VideoCreate"];
 export type WorkflowStatus = "draft" | "submitted" | "approved" | "rejected" | "unusable";
 export type VideoView = "mine" | "unassigned" | "all";
 export interface VideoListParams { view?: VideoView; workflow_status?: string; assignee_membership_id?: number; source?: SourceScope }
+export type VideoPageItem = Video & { media_status: MediaStatus | null };
+export interface VideoPage { items: VideoPageItem[]; total: number; page: number; page_size: number }
 
 export type Annotation = Schemas["AnnotationOut"];
 export type AnnotationCreateInput = Schemas["AnnotationCreate"];

@@ -4,8 +4,11 @@ from __future__ import annotations
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from anyio import CapacityLimiter, fail_after
+from fastapi import HTTPException, Request
 
 from .database_observability import ConnectionObserver
+from .database_requests import DatabaseLease, DATABASE_REQUEST_LIMIT, DATABASE_QUEUE_TIMEOUT
 
 
 class Base(DeclarativeBase):
@@ -68,15 +71,34 @@ def ensure_schema(database_url: str) -> None:
     run_migrations(database_url)
 
 
-def get_db():
-    """FastAPI 依赖：请求级会话。"""
+async def get_db(request: Request):
+    """HTTP会话：异步准入，响应构造完成或异常/取消时统一归还。"""
     if SessionLocal is None:
         raise RuntimeError("Database not configured; call configure_engine first")
-    db = SessionLocal()
+    if not hasattr(request.app.state, "database_request_limiter"):
+        request.app.state.database_request_limiter = CapacityLimiter(DATABASE_REQUEST_LIMIT)
+    limiter = request.app.state.database_request_limiter
+    borrower = object()
+    acquired = False
+    try:
+        with fail_after(DATABASE_QUEUE_TIMEOUT):
+            await limiter.acquire_on_behalf_of(borrower)
+            acquired = True
+    except TimeoutError:
+        if acquired:
+            limiter.release_on_behalf_of(borrower)
+        raise HTTPException(503, detail={"code": "database_busy", "message": "服务器繁忙，请稍后重试"}) from None
+    try:
+        db = SessionLocal()
+    except BaseException:
+        limiter.release_on_behalf_of(borrower)
+        raise
+    lease = DatabaseLease(db, limiter, borrower)
+    request.state.database_lease = lease
     try:
         yield db
     except BaseException:
-        db.rollback()
+        await lease.release(rollback=True)
         raise
     finally:
-        db.close()
+        await lease.release()

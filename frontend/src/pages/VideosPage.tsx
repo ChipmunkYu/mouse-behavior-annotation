@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { batchAssignVideos, claimVideo, claimVideos, createVideo, deleteVideo, getAssignmentStats, listAssignees, listProjects, listVideos, releaseVideo } from "../api";
-import type { AssigneeDirectoryItem, AssignmentStats, Project, SourceScope, Video, VideoView } from "../api/types";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { batchAssignVideos, claimVideo, claimVideos, createVideo, deleteVideo, getAssignmentStats, listAssignees, listProjects, listVideoPage, releaseVideo } from "../api";
+import type { AssigneeDirectoryItem, AssignmentStats, Project, SourceScope, Video, VideoPageItem, VideoView } from "../api/types";
 import { ROLE_LABELS } from "../api/types";
 import { useConfirm } from "../components/ConfirmDialog";
 import { Card, EmptyState, ErrorBox, Loading, StatusBadge, WorkflowBadge } from "../components/ui";
@@ -19,6 +19,8 @@ const VIEWS: { key: VideoView; label: string; hint: string }[] = [
   { key: "unassigned", label: "待领取", hint: "尚无负责人的视频" },
   { key: "all", label: "全部", hint: "项目内全部视频" },
 ];
+const EMPTY_VIDEOS: VideoPageItem[] = [];
+const PAGE_SIZE = 50;
 
 interface VideoFormState {
   filename: string;
@@ -81,15 +83,25 @@ export function deleteError(err: unknown): string {
 export default function VideosPage() {
   const pid = Number(useParams<{ projectId: string }>().projectId);
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [project, setProject] = useState<Project | null>(null);
   const [assignees, setAssignees] = useState<AssigneeDirectoryItem[]>([]);
   const [stats, setStats] = useState<AssignmentStats | null>(null);
-  const [videos, setVideos] = useState<Video[] | null>(null);
-  const [view, setView] = useState<VideoView>("mine");
-  const [workflow, setWorkflow] = useState("");
-  const [source, setSource] = useState<SourceScope>("all");
-  const [assigneeFilter, setAssigneeFilter] = useState("");
-  const [query, setQuery] = useState("");
+  const [videos, setVideos] = useState<VideoPageItem[] | null>(null);
+  const view: VideoView = VIEWS.some((item) => item.key === searchParams.get("view")) ? searchParams.get("view") as VideoView : "mine";
+  const workflow = searchParams.get("workflow") ?? "";
+  const source: SourceScope = ["manual", "heuristic"].includes(searchParams.get("source") ?? "") ? searchParams.get("source") as SourceScope : "all";
+  const assigneeFilter = searchParams.get("assignee") ?? "";
+  const searchQuery = searchParams.get("q") ?? "";
+  const rawPage = Number(searchParams.get("page") ?? 1);
+  const page = Number.isInteger(rawPage) && rawPage >= 1 && rawPage <= 1000000 ? rawPage : 1;
+  const [query, setQuery] = useState(searchQuery);
+  const [loadedKey, setLoadedKey] = useState("");
+  const [total, setTotal] = useState<number | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [metadataError, setMetadataError] = useState<string | null>(null);
+  const requestKey = JSON.stringify([pid, view, source, workflow, assigneeFilter, searchQuery, page]);
+  const visibleVideos = loadedKey === requestKey && query.trim() === searchQuery ? videos : null;
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [batchSelectionSize, setBatchSelectionSize] = useState(10);
   const [batchAssignee, setBatchAssignee] = useState("");
@@ -111,6 +123,12 @@ export default function VideosPage() {
   const uploadSuccessVersion = useProjectUploadVersion(pid);
   const uploadSuccessVersionRef = useRef(uploadSuccessVersion);
   const loadGeneration = useRef(0);
+  const latestLoad = useRef<() => Promise<Video[]>>(async () => []);
+  const listAbort = useRef<AbortController | null>(null);
+  const metadataAbort = useRef<AbortController | null>(null);
+  const metadataProject = useRef(pid);
+  metadataProject.current = pid;
+  const marqueeOwner = useRef<ReturnType<typeof useVideoMarqueeSelection> | null>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
   const batchDeleteResultRef = useRef<HTMLDivElement>(null);
@@ -118,21 +136,90 @@ export default function VideosPage() {
   const canManage = membershipActive && (project?.role === "owner" || project?.role === "admin");
   const canSelect = Boolean(project && (canManage || view === "unassigned"));
   const memberClaimMode = Boolean(project?.role === "member" && view === "unassigned");
-  const selectionLocked = busy || batchDeleting || actionId !== null;
+  const selectionLocked = busy || batchDeleting || actionId !== null || visibleVideos === null || listError !== null;
 
-  const load = useCallback(async () => {
+  const changeListParams = useCallback((patch: Record<string, string | null>, replace = false) => {
+    listAbort.current?.abort();
+    setSearchParams((old) => {
+      const next = new URLSearchParams(old);
+      next.set("page", "1");
+      Object.entries(patch).forEach(([key, value]) => value ? next.set(key, value) : next.delete(key));
+      return next;
+    }, { replace });
+  }, [setSearchParams]);
+  const setView = (value: VideoView) => changeListParams({ view: value,
+    ...(value === "unassigned" ? { workflow: null } : {}), ...(value !== "all" ? { assignee: null } : {}) });
+  const setWorkflow = (value: string) => changeListParams({ workflow: value || null });
+  const setSource = (value: SourceScope) => changeListParams({ source: value });
+  const setAssigneeFilter = (value: string) => changeListParams({ assignee: value || null });
+  const setPage = (value: number) => changeListParams({ page: String(value) });
+
+  useEffect(() => { setQuery(searchQuery); }, [searchQuery]);
+  useEffect(() => {
+    if (query.trim() === searchQuery) return;
+    const timer = window.setTimeout(() => changeListParams({ q: query.trim() || null }, true), 300);
+    return () => window.clearTimeout(timer);
+  }, [query, searchQuery, changeListParams]);
+
+  const refreshMetadata = useCallback(async () => {
+    metadataAbort.current?.abort();
+    const controller = new AbortController();
+    metadataAbort.current = controller;
+    try {
+      const [projects, assigneeRows, assignmentStats] = await Promise.all([
+        listProjects(controller.signal), listAssignees(pid, controller.signal), getAssignmentStats(pid, controller.signal),
+      ]);
+      if (controller.signal.aborted) return;
+      setProject(projects.find((p) => p.id === pid) ?? null);
+      setAssignees(assigneeRows); setStats(assignmentStats); setMetadataError(null);
+    } catch (err) {
+      if (!controller.signal.aborted) setMetadataError(err instanceof Error ? err.message : "加载项目资料失败");
+    }
+  }, [pid]);
+  useEffect(() => {
+    setProject(null); setAssignees([]); setStats(null);
+    void refreshMetadata();
+    return () => metadataAbort.current?.abort();
+  }, [refreshMetadata]);
+  const refreshCounts = useCallback(() => {
+    const owner = metadataAbort.current;
+    void getAssignmentStats(pid).then((value) => {
+      if (pid === metadataProject.current && owner === metadataAbort.current && !owner?.signal.aborted) setStats(value);
+    }).catch(() => {});
+  }, [pid]);
+
+  const loadPage = useCallback(async () => {
     if (!pid) return [] as Video[];
+    marqueeOwner.current?.cancelGesture();
+    listAbort.current?.abort();
+    const controller = new AbortController();
+    listAbort.current = controller;
     const generation = ++loadGeneration.current;
+    setVideos(null); setListError(null);
     try {
       const params = { source, view, workflow_status: view === "unassigned" ? undefined : workflow || undefined, assignee_membership_id: assigneeFilter ? Number(assigneeFilter) : undefined };
-      const [projects, assigneeRows, videoRows, assignmentStats] = await Promise.all([listProjects(), listAssignees(pid), listVideos(pid, params), getAssignmentStats(pid)]);
-      if (generation !== loadGeneration.current) return videoRows;
-      setProject(projects.find((p) => p.id === pid) ?? null); setAssignees(assigneeRows); setVideos(videoRows); setStats(assignmentStats); setError(null);
+      const result = await listVideoPage(pid, { ...params, page, q: searchQuery }, controller.signal);
+      if (controller.signal.aborted || generation !== loadGeneration.current) return [];
+      if (!result.items.length && result.total > 0 && page > Math.ceil(result.total / PAGE_SIZE)) {
+        changeListParams({ page: String(Math.max(1, Math.ceil(result.total / PAGE_SIZE))) }, true);
+        return [];
+      }
+      const videoRows = result.items;
+      setVideos(videoRows); setTotal(result.total); setLoadedKey(requestKey);
       setSelected((old) => new Set([...old].filter((id) => videoRows.some((v) => v.id === id && (view === "all" || ["draft", "rejected"].includes(v.workflow_status))))));
       return videoRows;
-    } catch (err) { if (generation === loadGeneration.current) { setError(err instanceof Error ? err.message : "加载视频失败"); setVideos((current) => current ?? []); } return [] as Video[]; }
-  }, [pid, view, workflow, assigneeFilter, source]);
-  useEffect(() => { void load(); }, [load]);
+    } catch (err) {
+      if (!controller.signal.aborted && generation === loadGeneration.current) {
+        setListError(err instanceof Error ? err.message : "加载视频失败");
+        setVideos([]); setTotal(null); setSelected(new Set()); setLoadedKey(requestKey);
+      }
+      return [] as Video[];
+    }
+  }, [pid, view, workflow, assigneeFilter, source, page, searchQuery, requestKey, changeListParams]);
+  latestLoad.current = loadPage;
+  const load = useCallback(() => latestLoad.current(), []);
+  useEffect(() => { void loadPage(); return () => listAbort.current?.abort(); }, [loadPage]);
+  useEffect(() => { setSelected(new Set()); setPreviewVideo(null); setBatchDeleteOutcome(null); }, [requestKey]);
   useEffect(() => {
     if (uploadSuccessVersion === uploadSuccessVersionRef.current) return;
     uploadSuccessVersionRef.current = uploadSuccessVersion;
@@ -140,10 +227,7 @@ export default function VideosPage() {
   }, [uploadSuccessVersion, load]);
   useEffect(() => { if (view !== "all") setPreviewVideo(null); }, [view]);
 
-  const displayed = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return (videos ?? []).filter((v) => !q || v.filename.toLowerCase().includes(q));
-  }, [videos, query]);
+  const displayed = visibleVideos ?? EMPTY_VIDEOS;
   const selectable = useMemo(() => canSelect
     ? displayed.filter((video) => view === "all" ? true : view === "unassigned" ? video.workflow_status === "draft" : ["draft", "rejected"].includes(video.workflow_status))
     : [], [canSelect, displayed, view]);
@@ -156,6 +240,7 @@ export default function VideosPage() {
   const deleteSkippedCount = Math.max(0, selected.size - deleteEligibleVideos.length);
   const announceSelection = useCallback((message: string) => { setSelectionAnnouncement(message); setBatchDeleteOutcome(null); }, []);
   const marquee = useVideoMarqueeSelection({ enabled: canSelect && !selectionLocked, selected, setSelected, onAnnounce: announceSelection });
+  marqueeOwner.current = marquee;
 
   useEffect(() => {
     const visibleIds = new Set(selectable.map((video) => video.id));
@@ -191,7 +276,7 @@ export default function VideosPage() {
         : actionError(err);
       await load();
       setError(message);
-    } finally { setActionId(null); }
+    } finally { setActionId(null); refreshCounts(); }
   }
 
   async function handleBatchDelete() {
@@ -240,6 +325,7 @@ export default function VideosPage() {
       setSelectionAnnouncement(`批量删除结束：已删除 ${deleted} 个，跳过 ${skipped} 个，未删除 ${failures.length} 个`);
       try { setStats(await getAssignmentStats(pid)); } catch { /* 删除结果不因统计刷新失败而改变 */ }
     } finally {
+      await load();
       setBatchDeleting(false);
       window.requestAnimationFrame(() => batchDeleteResultRef.current?.focus());
     }
@@ -253,7 +339,7 @@ export default function VideosPage() {
     if (!await confirm({ title: assigning ? "确认批量分配" : "确认批量改派", message: `将 ${ids.length} 个视频的负责人改为「${target}」。只有草稿或已退回视频可以操作。`, confirmLabel: batchAssignee ? (assigning ? "确认分配" : "确认改派") : "清空负责人", danger: !batchAssignee })) return;
     setBusy(true); setBatchDeleteOutcome(null); setError(null); setNotice(null);
     try { await batchAssignVideos(pid, ids, batchAssignee ? Number(batchAssignee) : null); setSelected(new Set()); setNotice(`已更新 ${ids.length} 个视频的负责人。`); await load(); }
-    catch (err) { const message = actionError(err); await load(); setError(message); } finally { setBusy(false); }
+    catch (err) { const message = actionError(err); await load(); setError(message); } finally { setBusy(false); refreshCounts(); }
   }
 
   async function applyBatchClaim() {
@@ -279,7 +365,7 @@ export default function VideosPage() {
       } else {
         setError(err instanceof Error ? err.message : "批量领取失败");
       }
-    } finally { setBusy(false); }
+    } finally { setBusy(false); refreshCounts(); }
   }
 
   function updateField(key: keyof VideoFormState, value: string) {
@@ -325,6 +411,7 @@ export default function VideosPage() {
       });
       await load();
       setDevOpen(false);
+      refreshCounts();
       setForm(EMPTY_FORM);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "创建视频失败");
@@ -375,12 +462,12 @@ export default function VideosPage() {
     marquee.selectCard(videoId, event);
   }
 
-  const selectAllLabel = memberClaimMode ? "全选待领取视频" : view === "unassigned" ? "全选可分配视频" : view === "all" ? "全选当前视频" : "全选可改派视频";
+  const selectAllLabel = memberClaimMode ? "全选本页待领取视频" : view === "unassigned" ? "全选本页可分配视频" : view === "all" ? "全选本页视频" : "全选本页可改派视频";
   const selectAllAriaLabel = memberClaimMode
-    ? "全选当前搜索结果中的待领取视频"
+    ? "全选本页待领取视频"
     : view === "unassigned"
-      ? "全选当前搜索结果中的可分配草稿视频"
-      : view === "all" ? "全选当前筛选和搜索结果中的视频" : "全选当前筛选和搜索结果中的可改派草稿或已退回视频";
+      ? "全选本页可分配草稿视频"
+      : view === "all" ? "全选本页视频" : "全选本页可改派草稿或已退回视频";
   const cardSelectionVerb = memberClaimMode ? "选择领取" : view === "unassigned" ? "选择分配" : view === "all" ? "选择操作" : "选择改派";
 
   return <div className="container videos-page">
@@ -388,15 +475,16 @@ export default function VideosPage() {
     {previewVideo ? <VideoPreviewDialog video={previewVideo} onClose={() => setPreviewVideo(null)} /> : null}
     <div className="page-header"><div><div className="breadcrumb"><Link to="/projects">项目</Link> / {project?.name ?? `#${pid}`}{project ? ` · ${ROLE_LABELS[project.role]}` : ""}</div><h1>视频库</h1></div><div className="page-header-actions">{project?.can_review ? <Link className="btn btn-sm" to={`/projects/${pid}/review`}>审核工作台</Link> : null}<button className="btn btn-primary" onClick={() => setUploadOpen((x) => !x)}>{uploadOpen ? "收起上传" : "↑ 上传视频"}</button></div></div>
     {uploadOpen && project ? <VideoUploadPanel projectId={pid} projectName={project.name} canManage={canManage} assignees={assignees} /> : null}
-    {error ? <ErrorBox message={error} /> : null}{notice ? <div ref={noticeRef} className="ok-box" role="status" tabIndex={-1}>✓ {notice}</div> : null}
+    {error ? <ErrorBox message={error} /> : null}{listError ? <ErrorBox message={listError} /> : null}{metadataError ? <ErrorBox message={metadataError} /> : null}{notice ? <div ref={noticeRef} className="ok-box" role="status" tabIndex={-1}>✓ {notice}</div> : null}
     <div className="assignment-summary"><span><b>{stats?.total ?? 0}</b> 个视频</span><span className={(stats?.unassigned ?? 0) ? "warn" : ""}><b>{stats?.unassigned ?? 0}</b> 个未分配</span>{canManage ? <Link to={`/projects/${pid}/manage`}>查看分配统计 →</Link> : null}</div>
-    <div className="view-tabs" role="tablist" aria-label="视频视图">{VIEWS.map((item) => <button key={item.key} role="tab" aria-selected={view === item.key} className={view === item.key ? "active" : ""} disabled={batchDeleting} title={item.hint} onClick={() => { setView(item.key); if (item.key === "unassigned") setWorkflow(""); clearSelection("切换视图后已清除选择"); if (item.key !== "all") setAssigneeFilter(""); }}>{item.label}{item.key === "unassigned" && (stats?.claimable ?? 0) > 0 ? <span title="可领取数">{stats?.claimable}</span> : null}</button>)}</div>
+    <div className="view-tabs" role="tablist" aria-label="视频视图">{VIEWS.map((item) => <button key={item.key} role="tab" aria-selected={view === item.key} className={view === item.key ? "active" : ""} disabled={batchDeleting} title={item.hint} onClick={() => { setView(item.key); clearSelection("切换视图后已清除选择"); }}>{item.label}{item.key === "unassigned" && (stats?.claimable ?? 0) > 0 ? <span title="可领取数">{stats?.claimable}</span> : null}</button>)}</div>
     <div className="video-toolbar">
-      <input className="input search" type="search" value={query} disabled={batchDeleting} onChange={(e) => setQuery(e.target.value)} placeholder="按文件名搜索…" aria-label="按文件名搜索"/>
+      <input className="input search" type="search" maxLength={200} value={query} disabled={batchDeleting} onChange={(e) => { setQuery(e.target.value); clearSelection("搜索变化后已清除选择"); }} placeholder="搜索全部匹配视频…" aria-label="按文件名搜索"/>
       <select id="videos-data-source" className="select source-filter" aria-label="数据来源" value={source} disabled={batchDeleting} onChange={(event) => { setSource(event.target.value as SourceScope); clearSelection(); }}><option value="all">全部来源</option><option value="manual">人工</option><option value="heuristic">启发式</option></select>
-      {view === "unassigned" ? <span className="fixed-filter" aria-label="工作流状态固定为草稿">工作流：草稿</span> : <select className="select workflow-filter" value={workflow} disabled={batchDeleting} onChange={(e) => { setWorkflow(e.target.value); clearSelection("筛选变化后已清除选择"); }} aria-label="工作流状态"><option value="">全部工作流状态</option><option value="draft">草稿</option><option value="submitted">待审核</option><option value="approved">审核通过</option><option value="rejected">已退回</option></select>}{view === "all" ? <select className="select assignee-filter" value={assigneeFilter} disabled={batchDeleting} onChange={(e) => { clearSelection("筛选变化后已清除选择"); if (e.target.value === "unassigned") { setView("unassigned"); setWorkflow(""); setAssigneeFilter(""); } else setAssigneeFilter(e.target.value); }} aria-label="负责人"><option value="">全部负责人</option><option value="unassigned">未分配</option>{assignees.map((m) => <option key={m.membership_id} value={m.membership_id}>{m.username}</option>)}</select> : null}
+      {view === "unassigned" ? <span className="fixed-filter" aria-label="工作流状态固定为草稿">工作流：草稿</span> : <select className="select workflow-filter" value={workflow} disabled={batchDeleting} onChange={(e) => { setWorkflow(e.target.value); clearSelection("筛选变化后已清除选择"); }} aria-label="工作流状态"><option value="">全部工作流状态</option><option value="draft">草稿</option><option value="submitted">待审核</option><option value="approved">审核通过</option><option value="rejected">已退回</option></select>}{view === "all" ? <select className="select assignee-filter" value={assigneeFilter} disabled={batchDeleting} onChange={(e) => { clearSelection("筛选变化后已清除选择"); if (e.target.value === "unassigned") setView("unassigned"); else setAssigneeFilter(e.target.value); }} aria-label="负责人"><option value="">全部负责人</option><option value="unassigned">未分配</option>{assignees.map((m) => <option key={m.membership_id} value={m.membership_id}>{m.username}</option>)}</select> : null}
       {memberClaimMode ? <><button type="button" className="btn btn-sm" disabled={selectionLocked || selectable.length === 0} onClick={selectBatch}>批量选中</button><select className="select batch-size-select" aria-label="每批选中数量" value={batchSelectionSize} disabled={selectionLocked} onChange={(event) => setBatchSelectionSize(Number(event.target.value))}>{[5, 10, 20].map((size) => <option key={size} value={size}>每批 {size} 个</option>)}</select></> : null}
-      <span className="flex-spacer"/><button className="btn btn-sm toolbar-refresh" disabled={batchDeleting} onClick={() => void load()}>刷新</button></div>
+      <span className="flex-spacer"/><button className="btn btn-sm toolbar-refresh" disabled={batchDeleting} onClick={() => { setError(null); void load(); void refreshMetadata(); }}>刷新</button></div>
+    {visibleVideos !== null && !listError ? <nav className="video-toolbar" aria-label="视频分页"><span>共 {total ?? 0} 个 · 第 {page} / {Math.max(1, Math.ceil((total ?? 0) / PAGE_SIZE))} 页 · 每页 {PAGE_SIZE} 个</span><span className="flex-spacer"/><button className="btn btn-sm" disabled={selectionLocked || page <= 1} onClick={() => setPage(page - 1)}>上一页</button><button className="btn btn-sm" disabled={selectionLocked || page * PAGE_SIZE >= (total ?? 0)} onClick={() => setPage(page + 1)}>下一页</button></nav> : null}
     <div className="visually-hidden" aria-live="polite" aria-atomic="true">{selectionAnnouncement}</div>
     {canSelect && selected.size > 0 ? memberClaimMode
       ? <div className="batch-bar batch-bar-claim" role="region" aria-label="批量领取" aria-busy={selectionLocked}><b className="batch-count">已选 {selected.size} 个</b><div className="batch-actions"><button className="btn btn-primary btn-sm" disabled={selectionLocked} onClick={() => void applyBatchClaim()}>{busy ? "领取中…" : "领取所选"}</button><button className="btn btn-sm" disabled={selectionLocked} onClick={() => clearSelection()}>取消选择</button></div></div>
@@ -421,7 +509,7 @@ export default function VideosPage() {
       <span>已删除 {batchDeleteOutcome.deleted} 个{batchDeleteOutcome.alreadyMissing ? `；${batchDeleteOutcome.alreadyMissing} 个已不存在并已移出列表` : ""}；跳过 {batchDeleteOutcome.skipped} 个；未删除 {batchDeleteOutcome.failures.length} 个。</span>
       {batchDeleteOutcome.failures.length ? <ul>{batchDeleteOutcome.failures.map((failure, index) => <li key={`${index}-${failure.filename}`}><b>{failure.filename}</b>：{failure.message}</li>)}</ul> : null}
     </div> : null}
-    {videos === null ? <Loading text="加载视频…" /> : displayed.length === 0 ? <Card><EmptyState title={view === "mine" ? "暂无我的任务" : view === "unassigned" ? "暂无待领取视频" : "没有匹配的视频"} hint={view === "mine" ? "可到「待领取」领取未分配视频；你仍可在「全部」进入其他视频。" : view === "unassigned" ? "当前没有未分配的草稿视频。" : "调整搜索或筛选条件。"}/></Card> : <>
+    {listError ? <Card><EmptyState title="视频列表加载失败" hint="请点击刷新重试；当前没有展示旧视图的数据。"/></Card> : visibleVideos === null ? <Loading text="加载视频…" /> : displayed.length === 0 ? <Card><EmptyState title={view === "mine" ? "暂无我的任务" : view === "unassigned" ? "暂无待领取视频" : "没有匹配的视频"} hint={view === "mine" ? "可到「待领取」领取未分配视频；你仍可在「全部」进入其他视频。" : view === "unassigned" ? "当前没有未分配的草稿视频。" : "调整搜索或筛选条件。"}/></Card> : <>
       {selectable.length > 0 && (!memberClaimMode || marquee.interactionEnabled) ? <div className="selection-tools">{!memberClaimMode ? <label className="select-all"><input ref={selectAllRef} type="checkbox" checked={visibleSelectedCount === selectable.length} disabled={selectionLocked} onChange={toggleAll} aria-label={selectAllAriaLabel}/> <span>{selectAllLabel}</span></label> : null}{marquee.interactionEnabled ? <span className="selection-hint">拖动框选 · Shift 追加 · Ctrl/Cmd 切换</span> : null}</div> : null}
       <div ref={marquee.gridRef} className={`video-grid ${marquee.interactionEnabled ? "selection-enabled" : ""}`} tabIndex={marquee.interactionEnabled ? 0 : -1} aria-label={canSelect ? memberClaimMode ? "可批量领取的视频列表" : view === "unassigned" ? "可批量分配的视频列表" : view === "all" ? "可选择操作的视频列表" : "可批量改派的视频列表" : "视频列表"} {...marquee.gridPointerHandlers}>{displayed.map((v) => { const assignable = !selectionLocked && canSelect && (view === "all" ? true : view === "unassigned" ? v.workflow_status === "draft" : ["draft", "rejected"].includes(v.workflow_status)); const mine = v.assignee_membership_id === project?.membership_id; return <article key={v.id} data-video-id={v.id} data-video-selectable={assignable ? "true" : "false"} onClick={assignable ? (event) => selectCard(v.id, event) : undefined} className={`card video-card ${selected.has(v.id) ? "selected" : ""}`}>
         {canSelect ? <label className="card-select" title={assignable ? `${cardSelectionVerb}视频` : selectionLocked ? "操作进行中，暂不能更改选择" : "当前状态不可选择"}><input type="checkbox" checked={selected.has(v.id)} disabled={!assignable} onChange={() => toggleOne(v.id)} aria-label={`${cardSelectionVerb}：${v.filename}`}/></label> : null}
@@ -431,9 +519,9 @@ export default function VideosPage() {
         {!canPlayVideo(v.playback_status) ? <div className="transcode-note" role="note" data-selection-copy>{v.playback_status === "pending" ? "播放资源处理中，暂不可进入。" : v.playback_status === "failed" ? "播放资源处理失败，暂不可进入。" : "暂无可用播放资源。"}</div> : null}
         <div className="workflow-line" data-selection-copy><span className="badge badge-muted">{v.source === "heuristic" ? "启发式" : "人工"}</span><WorkflowBadge value={v.workflow_status} revision={v.annotation_revision}/></div>
         {v.submitted_at || v.approved_at ? <div className="workflow-times" data-selection-copy>{v.submitted_at ? <span>提交 <b>{formatDate(v.submitted_at)}</b></span> : null}{v.approved_at ? <span>通过 <b>{formatDate(v.approved_at)}</b></span> : null}</div> : null}
-        {v.workflow_status === "approved" ? <div className="card-media-summary" data-selection-copy><MediaStatusSummary projectId={pid} videoId={v.id}/></div> : null}
+        {v.workflow_status === "approved" ? <div className="card-media-summary" data-selection-copy><MediaStatusSummary status={v.media_status}/></div> : null}
         <div className="foot" data-selection-copy><span>上传 {formatDate(v.created_at)}</span><StatusBadge value={v.playback_status}/></div>
-        {view === "unassigned" ? <div className="actions card-actions"><button className="btn btn-sm btn-primary" disabled={actionId !== null || busy} onClick={() => void perform(v.id, "claim")}>{actionId === v.id ? "领取中…" : "领取任务"}</button></div> : <div className={`actions card-actions${view === "all" ? " preview-card-actions" : ""}`} data-selection-interactive onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
+        {view === "unassigned" ? <div className="actions card-actions"><button className="btn btn-sm btn-primary" disabled={selectionLocked || !membershipActive || v.assignee_membership_id != null || v.workflow_status !== "draft"} onClick={() => void perform(v.id, "claim")}>{actionId === v.id ? "领取中…" : "领取任务"}</button></div> : <div className={`actions card-actions${view === "all" ? " preview-card-actions" : ""}`} data-selection-interactive onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
           {view === "mine" && mine && v.workflow_status === "draft" ? <button className="btn btn-sm btn-ghost" disabled={actionId !== null || busy} onClick={() => void perform(v.id, "release")}>释放</button> : null}
           {view === "all" ? <button className="btn btn-sm" disabled={!canPlayVideo(v.playback_status)} title={canPlayVideo(v.playback_status) ? `预览 ${v.filename}` : "视频暂无可用播放资源"} onClick={() => setPreviewVideo(v)}>▶ 预览视频</button> : null}
           <button className={view === "mine" ? "btn btn-sm btn-primary" : "btn btn-sm"} disabled={!canPlayVideo(v.playback_status)} onClick={() => navigate(`/projects/${pid}/annotate/${v.id}`)}>{v.source === "heuristic" ? "进入判断 →" : "进入标注 →"}</button>

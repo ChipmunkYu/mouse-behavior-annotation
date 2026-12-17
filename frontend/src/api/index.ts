@@ -52,6 +52,7 @@ import type {
   MembershipUpdateInput,
   Invite,
   VideoListParams,
+  VideoPage,
   AssigneeDirectoryItem,
   CategoryScheme, CategorySchemePut, CategorySchemeLock, CategorySchemeAudit,
   StreamTicket,
@@ -93,8 +94,8 @@ export function login(username: string, password: string): Promise<LoginResponse
 }
 
 // ---------- 项目 ----------
-export function listProjects(): Promise<Project[]> {
-  return apiFetch<Project[]>("/projects");
+export function listProjects(signal?: AbortSignal): Promise<Project[]> {
+  return apiFetch<Project[]>("/projects", { signal });
 }
 
 export function createProject(input: ProjectCreateInput): Promise<Project> {
@@ -110,8 +111,8 @@ export function joinProject(invite_code: string): Promise<Membership> {
 export function listMembers(projectId: number | string): Promise<Membership[]> {
   return apiFetch<Membership[]>(`/projects/${projectId}/members`);
 }
-export function listAssignees(projectId: number | string): Promise<AssigneeDirectoryItem[]> {
-  return apiFetch<AssigneeDirectoryItem[]>(`/projects/${projectId}/assignees`);
+export function listAssignees(projectId: number | string, signal?: AbortSignal): Promise<AssigneeDirectoryItem[]> {
+  return apiFetch<AssigneeDirectoryItem[]>(`/projects/${projectId}/assignees`, { signal });
 }
 export function updateMember(projectId: number | string, membershipId: number, input: MembershipUpdateInput): Promise<Membership> {
   return apiFetch<Membership>(`/projects/${projectId}/members/${membershipId}`, { method: "PATCH", body: JSON.stringify(input) });
@@ -157,6 +158,16 @@ export function listVideos(projectId: number | string, params: VideoListParams =
   return apiOperation<paths["/api/projects/{project_id}/videos"]["get"]>(`/projects/${projectId}/videos${qs.size ? `?${qs}` : ""}`);
 }
 
+export function listVideoPage(projectId: number | string, params: VideoListParams & { page: number; q?: string }, signal?: AbortSignal): Promise<VideoPage> {
+  const qs = new URLSearchParams({ page: String(params.page), page_size: "50" });
+  if (params.source) qs.set("source", params.source);
+  if (params.view) qs.set("view", params.view);
+  if (params.workflow_status) qs.set("workflow_status", params.workflow_status);
+  if (params.assignee_membership_id != null) qs.set("assignee_membership_id", String(params.assignee_membership_id));
+  if (params.q) qs.set("q", params.q);
+  return apiFetch<VideoPage>(`/projects/${projectId}/videos/page?${qs}`, { signal });
+}
+
 /** 同步硬删除单个视频；成功时后端返回 204，所有权限与状态门禁以后端为准。 */
 export function deleteVideo(projectId: number | string, videoId: number | string): Promise<void> {
   return apiFetch<void>(`/projects/${projectId}/videos/${videoId}`, { method: "DELETE" });
@@ -191,9 +202,9 @@ export function releaseVideo(projectId: number | string, videoId: number): Promi
 export function batchAssignVideos(projectId: number | string, video_ids: number[], assignee_membership_id: number | null): Promise<Video[]> {
   return apiOperation<paths["/api/projects/{project_id}/videos/assignments"]["post"]>(`/projects/${projectId}/videos/assignments`, { method: "POST", body: operationJson<paths["/api/projects/{project_id}/videos/assignments"]["post"]>({ video_ids, assignee_membership_id }) });
 }
-export function getAssignmentStats(projectId: number | string): Promise<AssignmentStats> {
+export function getAssignmentStats(projectId: number | string, signal?: AbortSignal): Promise<AssignmentStats> {
   // 响应同时包含 unassigned（全部未分配）与 claimable（未分配草稿）。
-  return apiFetch<AssignmentStats>(`/projects/${projectId}/assignment-stats`);
+  return apiFetch<AssignmentStats>(`/projects/${projectId}/assignment-stats`, { signal });
 }
 
 export function getBehaviorStats(projectId: number | string): Promise<BehaviorStats> {

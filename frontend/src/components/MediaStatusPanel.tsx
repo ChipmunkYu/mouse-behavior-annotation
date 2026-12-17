@@ -253,34 +253,10 @@ export function MediaStatusPanel({
 }
 
 /**
- * 视频库 approved 卡片行内概要：挂载时拉取一次，不轮询、不引入高频请求。
- * 拉取失败或尚无片段时静默不显示；详情可在审核 / 标注页查看。
+ * 视频库概要由分页响应批量提供；卡片自身不发请求。
  */
-export function MediaStatusSummary({
-  projectId,
-  videoId,
-}: {
-  projectId: number;
-  videoId: number;
-}) {
-  const [status, setStatus] = useState<MediaStatus | null>(null);
-  const [hidden, setHidden] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    getMediaStatus(projectId, videoId)
-      .then((s) => {
-        if (!cancelled) setStatus(s);
-      })
-      .catch(() => {
-        if (!cancelled) setHidden(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId, videoId]);
-
-  if (hidden || status == null || status.total === 0) return null;
+export function MediaStatusSummary({ status }: { status: MediaStatus | null | undefined }) {
+  if (status == null || status.total === 0) return null;
 
   const { total, ready, processing, pending, failed } = status;
   let cls = "ok";

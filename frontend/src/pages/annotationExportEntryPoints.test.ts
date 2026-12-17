@@ -36,7 +36,8 @@ describe("library data source filter labels", () => {
     expect(row).toContain('{view === "unassigned" ? <span className="fixed-filter"');
     expect(row).toContain('{view === "all" ? <select className="select assignee-filter"');
     expect(row.indexOf('id="videos-data-source"')).toBeLessThan(row.indexOf('className="fixed-filter"'));
-    expect(row).not.toMatch(/videos\?*\.|displayed\.|\.length/);
+    const filters = row.slice(0, row.indexOf("{memberClaimMode"));
+    expect(filters).not.toMatch(/videos\?*\.|displayed\.|\.length/);
   });
 
   it("keeps clip filters and pagination with a fixed default page size", () => {

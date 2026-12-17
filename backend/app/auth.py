@@ -87,6 +87,6 @@ def get_auth_context(
     return authenticate_token(credentials.credentials, db, request.app.state.settings)
 
 
-def get_current_user(context: AuthContext = Depends(get_auth_context)) -> User:
+async def get_current_user(context: AuthContext = Depends(get_auth_context)) -> User:
     """保持普通路由既有的 User 依赖契约。"""
     return context.user

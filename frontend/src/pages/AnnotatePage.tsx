@@ -1529,10 +1529,9 @@ function ManualAnnotatePage() {
   const refreshVideo = useCallback(async () => {
     const routeKey = `${pid}:${vid}`;
     try {
-      const vids = await listVideos(pid);
+      const v = await getVideo(pid, vid);
       if (routeKeyRef.current !== routeKey) return;
-      setProjectVideos(vids);
-      const v = vids.find((item) => item.id === vid) ?? null;
+      setProjectVideos((items) => items.map((item) => item.id === vid ? v : item));
       if (v) {
         setVideo(v);
         setIdentityRevision(v.identity_revision ?? 0);

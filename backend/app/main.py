@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from . import database as db_mod
 from .database_observability import DatabaseRequestContext
+from .database_requests import DatabaseResponseBoundary
 from . import models  # noqa: F401  确保表注册到 Base.metadata
 from . import seed
 from .config import Settings, get_settings
@@ -150,6 +151,7 @@ def create_app(
     app.state.connection_observer = connection_observer
     app.add_middleware(MediaUploadGate)
     app.add_middleware(DatabaseRequestContext, observer=connection_observer)
+    app.add_middleware(DatabaseResponseBoundary)
 
     @app.exception_handler(MediaDependencyError)
     async def media_dependency_unavailable(_request, exc):

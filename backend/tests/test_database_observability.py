@@ -58,7 +58,7 @@ def test_exception_returns_connection_and_keeps_exception_text_private(ctx):
 
 
 @pytest.mark.parametrize("cancel", [False, True], ids=["completed", "cancelled"])
-def test_live_snapshot_observes_real_video_response_until_return(ctx, login_headers, cancel):
+def test_video_response_releases_database_before_transport(ctx, login_headers, cancel):
     headers = login_headers()
     project = ctx.client.post("/api/projects", json={"name": "held-response"}, headers=headers).json()
     video = ctx.client.post(f"/api/projects/{project['id']}/videos",
@@ -93,11 +93,14 @@ def test_live_snapshot_observes_real_video_response_until_return(ctx, login_head
             await asyncio.sleep(0.025)
             observer.snapshot()
             snapshot = [row for row in events(ctx) if row["event"] == "db_connections_snapshot"][-1]
-            loan = next(row for row in snapshot["connections"] if row.get("video_id") == video["id"])
+            assert snapshot["active_count"] == 0
+            loan = next(row for row in events(ctx) if row["event"] == "db_checkout"
+                        and row.get("video_id") == video["id"])
             assert loan["route"] == "/api/videos/{video_id}/stream"
-            assert loan["owner_kind"] == "request" and loan["held_ms"] > 0
-            assert not any(row["event"] == "db_checkin" and row["lease_id"] == loan["lease_id"]
-                           for row in events(ctx))
+            assert loan["owner_kind"] == "request"
+            assert any(row["event"] == "db_checkin" and row["lease_id"] == loan["lease_id"]
+                       for row in events(ctx))
+            assert ctx.raw_client.app.state.database_request_limiter.borrowed_tokens == 0
         finally:
             if cancel:
                 task.cancel()

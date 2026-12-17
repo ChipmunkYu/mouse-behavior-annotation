@@ -10,7 +10,8 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy.orm import Session
+from sqlalchemy import func
+from sqlalchemy.orm import Session, defer
 
 from ..database import get_db
 from ..deps import project_access
@@ -45,6 +46,63 @@ def _published_submission(db: Session, video_id: int) -> Submission | None:
     return latest if latest is not None and latest.status in {"approved", "rejected"} else None
 
 
+def media_status_for_videos(db: Session, videos: list[Video], settings) -> dict[int, MediaStatusOut]:
+    """同一批视频固定次数读取；单视频详情与列表共用相同发布/就绪规则。"""
+    if not videos:
+        return {}
+    ids = [video.id for video in videos]
+    latest = db.query(Submission.video_id, func.max(Submission.attempt_no).label("attempt_no")).filter(
+        Submission.video_id.in_(ids)).group_by(Submission.video_id).subquery()
+    attempts = {row.video_id: row for row in db.query(
+        Submission.video_id, Submission.id, Submission.status, Submission.source_media_revision
+    ).join(latest, (Submission.video_id == latest.c.video_id)
+           & (Submission.attempt_no == latest.c.attempt_no)).all()}
+    published, legacy = {}, []
+    for video in videos:
+        attempt = attempts.get(video.id)
+        if attempt is not None and (attempt.status not in {"approved", "rejected"} or
+                video.source == "heuristic" and (video.workflow_status != "approved"
+                or video.judgment_status != "usable" or attempt.status != "approved")):
+            attempt = None
+        if attempt is None:
+            legacy.append(video.id)
+        else:
+            published[video.id] = attempt
+    clips = {video.id: [] for video in videos}
+    if published:
+        owners = {attempt.id: vid for vid, attempt in published.items()}
+        for sid, clip in db.query(SubmissionAnnotation.submission_id, Clip).join(
+                Clip, Clip.submission_annotation_id == SubmissionAnnotation.id).filter(
+                SubmissionAnnotation.submission_id.in_(owners), Clip.retired_at.is_(None)).all():
+            clips[owners[sid]].append(clip)
+    if legacy:
+        for vid, clip in db.query(Annotation.video_id, Clip).join(
+                Clip, Clip.annotation_id == Annotation.id).join(Video, Video.id == Annotation.video_id).filter(
+                Video.id.in_(legacy), Clip.source_revision == Video.media_revision,
+                Clip.retired_at.is_(None)).all():
+            clips[vid].append(clip)
+    keys = {video.id: submission_media_dedupe_key(published[video.id].id) if video.id in published
+            else media_dedupe_key(video.id, video.media_revision) for video in videos}
+    jobs = {job.dedupe_key: job for job in db.query(BackgroundJob).options(
+        defer(BackgroundJob.payload, raiseload=True)).filter(
+        BackgroundJob.dedupe_key.in_(list(keys.values()))).all()}
+    result = {}
+    for video in videos:
+        counts = {"total": len(clips[video.id]), "ready": 0, "processing": 0, "failed": 0, "pending": 0}
+        for clip in clips[video.id]:
+            status = clip.status
+            if status == "ready" and not clip_entities_ready(clip, settings):
+                status = "pending"
+            counts[status] = counts.get(status, 0) + 1
+        job = jobs.get(keys[video.id])
+        result[video.id] = MediaStatusOut(video_id=video.id,
+            revision=published[video.id].source_media_revision if video.id in published else video.media_revision,
+            workflow_status=video.workflow_status, **{k: counts[k] for k in
+                ("total", "ready", "processing", "failed", "pending")},
+            latest_job=_to_job_out(job) if job is not None else None)
+    return result
+
+
 def _to_job_out(job: BackgroundJob) -> JobOut:
     return JobOut(
         id=job.id,
@@ -73,42 +131,7 @@ def media_status(
 ) -> MediaStatusOut:
     """项目成员可读：当前修订的片段生成进度与该视频对应任务。"""
     video = _get_video_in_project(db, project_id, video_id)
-    submission = _published_submission(db, video.id)
-    if video.source == "heuristic" and (video.workflow_status != "approved" or video.judgment_status != "usable"
-                                        or submission is None or submission.status != "approved"):
-        submission = None
-    revision = submission.source_media_revision if submission else video.media_revision
-    clips = (
-        db.query(Clip)
-        .join(SubmissionAnnotation, SubmissionAnnotation.id == Clip.submission_annotation_id)
-        .filter(SubmissionAnnotation.submission_id == submission.id, Clip.retired_at.is_(None))
-        .all()
-    ) if submission else db.query(Clip).join(Annotation, Annotation.id == Clip.annotation_id).filter(
-        Annotation.video_id == video.id, Clip.source_revision == revision,
-        Clip.retired_at.is_(None)).all()
-    counts = {"total": len(clips), "ready": 0, "processing": 0, "failed": 0, "pending": 0}
-    for clip in clips:
-        status = clip.status
-        if status == "ready" and not clip_entities_ready(clip, request.app.state.settings):
-            status = "pending"
-        counts[status] = counts.get(status, 0) + 1
-    job = (
-        db.query(BackgroundJob)
-        .filter(BackgroundJob.dedupe_key == submission_media_dedupe_key(submission.id))
-        .first()
-    ) if submission else db.query(BackgroundJob).filter_by(
-        dedupe_key=media_dedupe_key(video.id, revision)).first()
-    return MediaStatusOut(
-        video_id=video.id,
-        revision=revision,
-        workflow_status=video.workflow_status,
-        total=counts["total"],
-        ready=counts["ready"],
-        processing=counts["processing"],
-        failed=counts["failed"],
-        pending=counts["pending"],
-        latest_job=_to_job_out(job) if job is not None else None,
-    )
+    return media_status_for_videos(db, [video], request.app.state.settings)[video.id]
 
 
 @router.post(

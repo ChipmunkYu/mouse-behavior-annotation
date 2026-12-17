@@ -535,7 +535,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Videos */
+        /**
+         * List Videos
+         * @description 保留标注导航/审核/片段筛选的数组契约；视频库使用page接口。
+         */
         get: operations["list_videos_api_projects__project_id__videos_get"];
         put?: never;
         /** Create Video */
@@ -574,6 +577,23 @@ export interface paths {
         put?: never;
         /** Claim Videos */
         post: operations["claim_videos_api_projects__project_id__videos_claims_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/videos/page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Video Page */
+        get: operations["list_video_page_api_projects__project_id__videos_page_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2985,6 +3005,90 @@ export interface components {
              */
             workflow_status: string;
         };
+        /** VideoPageItemOut */
+        VideoPageItemOut: {
+            /**
+             * Annotation Revision
+             * @default 1
+             */
+            annotation_revision: number;
+            /** Approved At */
+            approved_at?: string | null;
+            /** Approved By */
+            approved_by?: number | null;
+            assignee?: components["schemas"]["AssigneeOut"] | null;
+            /** Assignee Membership Id */
+            assignee_membership_id?: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Detection Import Revision
+             * @default 0
+             */
+            detection_import_revision: number;
+            distance_calibration?: components["schemas"]["DistanceCalibrationOut"] | null;
+            /** Duration */
+            duration?: number | null;
+            /** Filename */
+            filename: string;
+            /** Fps */
+            fps?: number | null;
+            /** Height */
+            height?: number | null;
+            /** Id */
+            id: number;
+            /**
+             * Identity Revision
+             * @default 0
+             */
+            identity_revision: number;
+            /** Judgment Status */
+            judgment_status?: ("pending" | "usable" | "unusable") | null;
+            media_status?: components["schemas"]["MediaStatusOut"] | null;
+            /**
+             * Playback Status
+             * @enum {string}
+             */
+            playback_status: "ready" | "pending" | "failed" | "unavailable";
+            /** Project Id */
+            project_id: number;
+            /**
+             * Source
+             * @default manual
+             * @enum {string}
+             */
+            source: "manual" | "heuristic";
+            /** Status */
+            status: string;
+            /**
+             * Submission Annotations
+             * @default []
+             */
+            submission_annotations: components["schemas"]["SubmissionAnnotationSnapshotOut"][];
+            /** Submitted At */
+            submitted_at?: string | null;
+            /** Width */
+            width?: number | null;
+            /**
+             * Workflow Status
+             * @default draft
+             */
+            workflow_status: string;
+        };
+        /** VideoPageOut */
+        VideoPageOut: {
+            /** Items */
+            items: components["schemas"]["VideoPageItemOut"][];
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Total */
+            total: number;
+        };
     };
     responses: never;
     parameters: never;
@@ -3958,6 +4062,7 @@ export interface operations {
         parameters: {
             query?: {
                 assignee_membership_id?: number | null;
+                retry_validation?: boolean;
             };
             header?: never;
             path: {
@@ -4153,6 +4258,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VideoClaimsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_video_page_api_projects__project_id__videos_page_get: {
+        parameters: {
+            query?: {
+                view?: "mine" | "unassigned" | "all";
+                source?: "all" | "manual" | "heuristic";
+                workflow_status?: string | null;
+                assignee_membership_id?: number | null;
+                page?: number;
+                page_size?: number;
+                q?: string;
+            };
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoPageOut"];
                 };
             };
             /** @description Validation Error */

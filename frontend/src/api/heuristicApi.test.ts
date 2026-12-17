@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkIdentityEdit, commitIdentityEdit, createExport, createImportBatch, fetchExportDownload, getExportStatus, getJudgment, getVideo, listClipCategories, listClips, listVideos, putJudgment, revertIdentityEdit, submitVideoForReview, withdrawVideo } from ".";
+import { checkIdentityEdit, commitIdentityEdit, createExport, createImportBatch, fetchExportDownload, getExportStatus, getJudgment, getVideo, listClipCategories, listClips, listVideos, listVideoPage, putJudgment, revertIdentityEdit, submitVideoForReview, withdrawVideo } from ".";
 import type { JudgmentVersions } from "./types";
 
 afterEach(() => vi.restoreAllMocks());
@@ -8,6 +8,15 @@ const versions: JudgmentVersions = { expected_annotation_revision: 3, base_detec
 function mockFetch() { return vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ id: 1 }), { status: 200, headers: { "Content-Type": "application/json" } })); }
 
 describe("启发式请求契约", () => {
+  it("分页筛选和取消信号传到实际fetch", async () => {
+    const fetch = mockFetch();
+    const controller = new AbortController();
+    await listVideoPage(2, { view: "unassigned", source: "heuristic", page: 3, q: "mouse_&" }, controller.signal);
+    const url = new URL(String(fetch.mock.calls[0][0]), "http://test");
+    expect(url.pathname).toMatch(/\/projects\/2\/videos\/page$/);
+    expect(Object.fromEntries(url.searchParams)).toEqual({ page: "3", page_size: "50", view: "unassigned", source: "heuristic", q: "mouse_&" });
+    expect(fetch.mock.calls[0][1]?.signal).toBe(controller.signal);
+  });
   it("历史详情直接读取项目内单视频，不从列表推断存在性", async () => {
     const fetch = mockFetch();
     await getVideo(2, 49);
