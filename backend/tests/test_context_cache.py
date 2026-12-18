@@ -133,13 +133,17 @@ def test_publication_prewarm_then_hot_export_no_render_tracks_or_copy(media_ctx,
         assert len(archive.namelist()) == 4
 
 
-def test_heuristic_prewarm_and_hot_export_keep_fixed_media_and_event(media_ctx, monkeypatch):
+@pytest.mark.parametrize("adjust", [False, True])
+def test_heuristic_prewarm_and_hot_export_keep_fixed_media_and_event(media_ctx, monkeypatch, adjust):
     from tests.test_heuristic_judgment import setup_project, upload, save, submit, approve, files
     ctx = media_ctx
+    if adjust:
+        setup_project(ctx, "manual")
     headers, pid, categories = setup_project(ctx)
     _, completed = upload(ctx, headers, pid)
     base = f"/api/projects/{pid}/videos/{completed['video_id']}"
-    save(ctx, base, headers, categories[0])
+    frames = {"start_frame": 1, "end_frame": 4} if adjust else {}
+    save(ctx, base, headers, categories[0], **frames)
     submit(ctx, base, headers)
     approve(ctx, base, headers)
     assert not ctx.processor.clip_calls
@@ -154,9 +158,12 @@ def test_heuristic_prewarm_and_hot_export_keep_fixed_media_and_event(media_ctx, 
     with zipfile.ZipFile(_archive(ctx, result.json())) as archive:
         docs = {name.rsplit("/", 1)[1]: archive.read(name) for name in archive.namelist()}
         assert docs["clip.mp4"] == files()["video"]
-        assert json.loads(docs["annotation.json"])["frame_range"] == {"start": 2, "end": 7}
+        expected = {"start": 1, "end": 4} if adjust else {"start": 2, "end": 7}
+        assert json.loads(docs["annotation.json"])["frame_range"] == expected
         assert len(json.loads(docs["tracks.json"])) == 10
-        assert json.loads(docs["metadata.json"])["source"]["annotation"]["start_frame"] == 102
+        metadata = json.loads(docs["metadata.json"])
+        assert metadata["source"]["annotation"]["start_frame"] == 100 + expected["start"]
+        assert metadata["prediction"]["frame_range"] == {"start": 2, "end": 7}
 
 
 def test_cold_group_one_copy_and_one_item_peak(media_ctx, monkeypatch):

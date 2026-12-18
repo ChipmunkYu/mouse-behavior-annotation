@@ -41,6 +41,25 @@ def _export_payload(project_id=7, pairs=((101, 201),)):
     }
 
 
+def test_context_prewarm_versions_and_invalid_ownership(ctx):
+    project_id = ctx.make_project_with_video()["project"]["id"]
+    with ctx.session_factory() as db:
+        def add(version, annotation_id=1):
+            return _add(db, job_type="context_prewarm", project_id=project_id, status="queued",
+                        payload={"video_id": 41, "key": "a" * 64, "submission_annotation_id": 1,
+                                 "context": {"version": version, "submission_id": 101,
+                                             "annotation": {"id": annotation_id}}})
+
+        valid = [add(version) for version in (1, 2, 3)]
+        other = identify_related_video_jobs(db, project_id=project_id, video_id=42)
+        assert other.active == other.terminal == other.unknown == ()
+        invalid = [add(4), add("3"), add(True), add(3, 2), add(3, True)]
+        target = identify_related_video_jobs(db, project_id=project_id, video_id=41,
+                                             submission_ids=[101], submission_annotation_ids=[1])
+        assert [job.id for job in target.active] == valid
+        assert [job.id for job in target.unknown] == invalid
+
+
 def test_identifies_both_media_generations_and_splits_statuses(ctx):
     project_id = ctx.make_project_with_video()["project"]["id"]
     with ctx.session_factory() as db:

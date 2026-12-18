@@ -167,7 +167,8 @@ def frozen_context(db, annotation, submission, clip, batch=None) -> dict:
               "participant_roles_snapshot", "role_definitions_snapshot", "mouse_ids",
               "confidence", "crop_region", "start_frame", "end_frame", "start_time", "end_time")
     return {
-        "version": 2, "clip_id": clip.id, "submission_id": submission.id,
+        "version": 3 if submission.video.source == "heuristic" else 2,
+        "clip_id": clip.id, "submission_id": submission.id,
         "annotation": {name: getattr(annotation, name) for name in fields},
         "range": [start, end],
         "neighbors": neighbor_digest,

@@ -86,7 +86,7 @@ def test_0022_upgrades_applied_0021_without_losing_rows_or_triggers(tmp_path, ol
         assert conn.exec_driver_sql("PRAGMA foreign_key_check").all() == []
 
 
-def test_0023_backfills_export_history_and_advances_publication_sequence(tmp_path):
+def test_0023_backfills_export_history_and_0024_preserves_publication_sequence(tmp_path):
     from datetime import datetime
 
     url = _settings(tmp_path, "export-0023.db").resolved_database_url
@@ -94,6 +94,16 @@ def test_0023_backfills_export_history_and_advances_publication_sequence(tmp_pat
     assert current_revision(url) == "0022"
     db_mod.configure_engine(url)
     assert "clip_publications" not in sa_inspect(db_mod.engine).get_table_names()
+
+    def guards():
+        with db_mod.engine.connect() as conn:
+            return dict(conn.exec_driver_sql(
+                "SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name IN "
+                "('trg_heuristic_annotation_insert','trg_heuristic_annotation_update')"
+            ).all())
+
+    fixed = guards()
+    assert len(fixed) == 2 and all('heuristic fixed annotation' in sql for sql in fixed.values())
     with db_mod.SessionLocal() as db:
         uid, pid, vid = _make_full_project_with_video(db)
         category = BehaviorCategory(project_id=pid, name="行走", group="运动",
@@ -141,6 +151,7 @@ def test_0023_backfills_export_history_and_advances_publication_sequence(tmp_pat
         )
     upgrade_to(url, "0023")
     assert current_revision(url) == "0023"
+    assert guards() == fixed
     with db_mod.engine.begin() as conn:
         sql = conn.exec_driver_sql
         assert sql("SELECT export_source, export_summary FROM background_jobs ORDER BY id").all() == [
@@ -155,6 +166,16 @@ def test_0023_backfills_export_history_and_advances_publication_sequence(tmp_pat
         sql("INSERT INTO clips SELECT * FROM saved_clip")
         assert sql(publications).all() == [(10, 1), (30, 3)]
         assert sql("PRAGMA foreign_key_check").all() == []
+    upgrade_to(url, "0024")
+    assert current_revision(url) == schema_head() == "0024"
+    adjusted = guards()
+    assert adjusted.keys() == fixed.keys()
+    assert all('v.project_id = 2' in sql for sql in adjusted.values())
+    with db_mod.engine.connect() as conn:
+        assert conn.exec_driver_sql(publications).all() == [(10, 1), (30, 3)]
+        assert conn.exec_driver_sql("PRAGMA foreign_key_check").all() == []
+    downgrade_to(url, "0023")
+    assert guards() == fixed
     with pytest.raises(RuntimeError, match="Cannot discard permanent export baselines and publication order"):
         downgrade_to(url, "0022")
     assert current_revision(url) == "0023"

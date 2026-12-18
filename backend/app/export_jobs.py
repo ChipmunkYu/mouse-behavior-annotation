@@ -639,7 +639,15 @@ class ExportWorker:
                                  if plan.crop else {"x": 0, "y": 0, "w": snapshot.width, "h": snapshot.height})}}
         calibration = db.get(Video, submission.video_id).distance_calibration
         if heuristic:
-            metadata["source"] = video.heuristic_input["source"]
+            evidence = video.heuristic_input
+            source = evidence["source"]
+            start = source["clip"]["start_frame"] + relative_start
+            end = source["clip"]["start_frame"] + relative_end
+            metadata["prediction"] = dict(frame_range=evidence["event_frame_range"],
+                                          annotation=source["annotation"])
+            metadata["source"] = dict(source, annotation=dict(
+                start_frame=start, end_frame=end, start_time=start / snapshot.fps,
+                end_time=(end + 1) / snapshot.fps))
         if calibration is not None:
             metadata["distance_scale"] = {
                 "cm_per_pixel": calibration["cm_per_pixel"], "unit": "cm"

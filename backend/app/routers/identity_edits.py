@@ -197,7 +197,7 @@ def revert_identity_edit(
 
 
 def _selection_payload(value):
-    return {k: v for k, v in value.items() if k != "annotation_id"}
+    return {k: v for k, v in value.items() if k not in {"annotation_id", "start_frame", "end_frame"}}
 
 
 def _heuristic_preview(db, video, imp, body):
@@ -222,11 +222,10 @@ def _heuristic_preview(db, video, imp, body):
             old = body.track_ids[0]
             if old not in ids:
                 return ids
-            boundary = video.heuristic_input["event_frame_range"]
-            if boundary["start"] < body.frame <= boundary["end"]:
+            if current["start_frame"] < body.frame <= current["end_frame"]:
                 ambiguous = True
                 return ids
-            return sorted(result["new_display_track_id"] if i == old and boundary["start"] >= body.frame else i for i in ids)
+            return sorted(result["new_display_track_id"] if i == old and current["start_frame"] >= body.frame else i for i in ids)
         proposed["mouse_ids"] = project(current["mouse_ids"])
         proposed["participant_roles"] = {k: project(v) for k, v in current["participant_roles"].items()}
         if category.participant_mode == "role_based":
@@ -296,6 +295,9 @@ def _revert_heuristic_identity(db, video, imp, body, edit_id, membership, settin
     if edit is None or edit.id != edit_id or edit.operation not in {"merge", "split"}:
         conflict("identity_undo_not_latest")
     images = (edit.params or {}).get("heuristic_selection")
+    if images and images["after"] and not {"start_frame", "end_frame"}.intersection(images["after"]):
+        original = video.heuristic_input["event_frame_range"]
+        images = {**images, "after": dict(images["after"], start_frame=original["start"], end_frame=original["end"])}
     if not images or selection(db, video) != images["after"]:
         conflict("identity_selection_after_image_changed")
     source = resolve_and_hash_source(settings, video) if old else None

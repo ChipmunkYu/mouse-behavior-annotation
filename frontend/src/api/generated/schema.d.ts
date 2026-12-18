@@ -2508,6 +2508,8 @@ export interface components {
             base_identity_revision: number;
             /** Category Id */
             category_id?: number | null;
+            /** End Frame */
+            end_frame?: number | null;
             /** Expected Annotation Revision */
             expected_annotation_revision: number;
             /** Expected Decision Revision */
@@ -2525,6 +2527,8 @@ export interface components {
             participant_roles?: {
                 [key: string]: number[];
             } | null;
+            /** Start Frame */
+            start_frame?: number | null;
         };
         /** JudgmentSelectionIn */
         JudgmentSelectionIn: {
@@ -2543,12 +2547,16 @@ export interface components {
             annotation_id: number;
             /** Category Id */
             category_id: number;
+            /** End Frame */
+            end_frame: number;
             /** Mouse Ids */
             mouse_ids: number[];
             /** Participant Roles */
             participant_roles: {
                 [key: string]: number[];
             };
+            /** Start Frame */
+            start_frame: number;
         };
         /** JudgmentSuggestionOut */
         JudgmentSuggestionOut: {
@@ -2560,6 +2568,8 @@ export interface components {
             canonical_behavior?: string | null;
             /** Confidence */
             confidence?: string | null;
+            /** Frame Count */
+            frame_count: number;
             frame_range: components["schemas"]["JudgmentFrameRangeOut"];
             /** Mouse Ids */
             mouse_ids?: number[] | null;
