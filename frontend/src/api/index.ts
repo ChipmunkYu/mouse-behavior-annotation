@@ -644,7 +644,7 @@ export function createExport(
 ): Promise<Job> {
   return apiOperation<paths["/api/projects/{project_id}/export"]["post"]>(`/projects/${projectId}/export`, {
     method: "POST",
-    body: JSON.stringify({ ...input, source: input.source ?? "manual" }),
+    body: JSON.stringify({ ...input, purpose: input.purpose.trim(), source: input.source ?? "manual", category_ids: input.category_ids ?? [] }),
   });
 }
 
@@ -658,6 +658,31 @@ export type PreparedExportStatus = ExportStatus;
 
 export function getExportStatus(projectId: number | string, source: SourceScope = "manual"): Promise<PreparedExportStatus> {
   return apiFetch<PreparedExportStatus>(`/projects/${projectId}/export/status?source=${source}`);
+}
+
+export type ExportHistoryItem = Pick<Job, "id" | "status" | "created_at"> & {
+  source: SourceScope; purpose: string | null; operator: string | null;
+  category_ids: number[]; clip_count: number; baseline_id: number | null;
+  can_baseline: boolean; downloadable: boolean; all_categories: boolean;
+};
+export type ExportHistory = {
+  items: ExportHistoryItem[]; total: number;
+  official_baseline_id: number | null; increment_count: number | null;
+};
+
+export const HISTORY_LIMIT = 20;
+export function getExportHistory(pid: number, source: SourceScope, offset = 0, baselineId?: number) {
+  const query = new URLSearchParams({ source, offset: String(offset), limit: String(HISTORY_LIMIT) });
+  if (baselineId != null) query.set("baseline_id", String(baselineId));
+  return apiFetch<ExportHistory>(`/projects/${pid}/export/history?${query}`);
+}
+
+export async function setExportBaseline(pid: number, jobId: number) {
+  const res = await apiRaw(`/projects/${pid}/export/baseline`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ job_id: jobId }),
+  });
+  if (res.status === 401) handleUnauthorized();
+  if (!res.ok) throw new ApiError(res.status, "设置正式基线失败");
 }
 
 /** 从 Content-Disposition 解析文件名（优先 RFC 5987 filename*，其次 filename=）。 */
@@ -681,9 +706,10 @@ function parseContentDisposition(value: string | null): string | null {
  * 文件名以后端 Content-Disposition 为准，缺失时回退到默认名（供下载提示）。
  */
 export async function fetchExportDownload(
-  projectId: number | string, source: SourceScope = "manual"
+  projectId: number | string, source: SourceScope = "manual", jobId?: number
 ): Promise<{ blob: Blob; filename: string }> {
-  const res = await apiRaw(`/projects/${projectId}/export/download?source=${source}`);
+  const path = jobId == null ? `download?source=${source}` : `history/${jobId}/download`;
+  const res = await apiRaw(`/projects/${projectId}/export/${path}`);
   if (res.status === 401) {
     // 与 apiFetch 一致：清除登录态并广播登出，避免 blob 请求 401 后界面停留
     handleUnauthorized();

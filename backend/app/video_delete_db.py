@@ -27,7 +27,7 @@ from .models import (
     ProjectMembership, RawDetection, Review, Submission, SubmissionAnnotation,
     SuppressionDetection, Video, VideoImportBatch,
 )
-from .related_video_jobs import identify_related_video_jobs
+from .related_video_jobs import detached_export_key, identify_related_video_jobs
 from .video_delete_io import DeletePath
 
 
@@ -608,6 +608,17 @@ def _delete_frozen_video_core(db: Session, frozen: FrozenVideoDelete, *, setting
             raise VideoDeleteConflictError("The frozen video graph changed before final deletion")
         ids = dict(frozen.frozen_ids_by_table)
         keys = dict(frozen.frozen_keys_by_table)
+        # ZIP 随视频隔离清除；保留旧版 payload、新版摘要和正式基线引用。
+        retained = set()
+        for chunk in _chunks(ids.get("background_jobs", ())):
+            for job in db.query(BackgroundJob).filter(
+                    BackgroundJob.id.in_(chunk), BackgroundJob.job_type == "export"):
+                job.result_path = None
+                job.dedupe_key = detached_export_key(frozen.project_id, job.id)
+                retained.add(job.id)
+        if retained:
+            db.flush()
+            ids["background_jobs"] = tuple(i for i in ids["background_jobs"] if i not in retained)
         for name in _DROPPED_TRIGGERS:
             db.execute(text(f"DROP TRIGGER IF EXISTS {name}"))
         if fault_hook:

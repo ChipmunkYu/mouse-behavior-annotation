@@ -36,6 +36,7 @@ def test_export_event_fields_and_behavior_name(ctx):
         base_url,
         json={
             "category_id": cat["id"],
+            "mouse_ids": [1],
             "start_time": 5.0,
             "end_time": 8.5,
             "start_frame": 125,
@@ -62,7 +63,7 @@ def test_export_event_fields_and_behavior_name(ctx):
     assert ev["start_frame"] == 125
     assert ev["end_frame"] == 212
     assert ev["behavior"] == "奔跑"  # 类别名
-    assert ev["mouse_ids"] == []
+    assert ev["mouse_ids"] == [1]
     assert ev["participants"] == []
     assert ev["detection_import_revision"] == 0
     assert ev["identity_revision"] == 0
@@ -106,6 +107,7 @@ def test_export_multiple_annotations_ordered(ctx):
             base_url,
             json={
                 "category_id": cat["id"],
+                "mouse_ids": list(range(1, cat["mouse_count_min"] + 1)),
                 "start_time": t0,
                 "end_time": t0 + 2.0,
                 "start_frame": int(t0 * 25),

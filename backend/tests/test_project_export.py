@@ -38,8 +38,10 @@ def _approved(ctx, *, two_categories=False):
     return headers, project, suitable, video, annotations
 
 
-def _export(ctx, project, headers, category_ids=None):
-    body = {} if category_ids is None else {"category_ids": category_ids}
+def _export(ctx, project, headers, category_ids=None, *, purpose="导出回归", **options):
+    body = {"purpose": purpose, **options}
+    if category_ids is not None:
+        body["category_ids"] = category_ids
     response = ctx.client.post(f"/api/projects/{project['id']}/export", json=body, headers=headers)
     assert response.status_code == 201, response.text
     return response.json()
@@ -86,11 +88,143 @@ def _remove_submission_clip_files(ctx):
     return ids
 
 
+def _history(ctx, url, headers, source="manual", **params):
+    response = ctx.client.get(url + "/history", params={"source": source, **params}, headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_export_purpose_and_history_contract(media_ctx):
+    ctx = media_ctx
+    headers, project, categories, _, _ = _approved(ctx)
+    url = f"/api/projects/{project['id']}/export"
+    for body in ({}, {"purpose": None}, {"purpose": " \t\n"}, {"purpose": "测" * 501}):
+        assert ctx.client.post(url, json=body, headers=headers).status_code == 422
+    purpose = "测" * 500
+    job = _export(ctx, project, headers, purpose=f"  {purpose}\n")
+    page = _history(ctx, url, headers)
+    assert page["total"] == 1
+    assert page["official_baseline_id"] is None and page["increment_count"] is None
+    item, = page["items"]
+    assert item["created_at"] and isinstance(item["operator"], str) and item["operator"].strip()
+    assert {"id": job["id"], "status": "succeeded", "source": "manual", "purpose": purpose,
+            "category_ids": [categories[0]["id"]], "clip_count": 1, "baseline_id": None,
+            "can_baseline": True, "downloadable": True, "all_categories": True}.items() <= item.items()
+
+
+def test_export_increment_only_new_publications_and_manual_promotion(media_ctx):
+    from tests.test_media import (_carry_and_publish_approved, _published_setup,
+                                  _publish_rejected_with_approved_subset)
+
+    ctx = media_ctx
+    headers, reviewer, project, video, annotations = _published_setup(ctx)
+    url = f"/api/projects/{project['id']}/export"
+    _publish_rejected_with_approved_subset(ctx, headers, reviewer, project, video)
+    first = _export(ctx, project, headers)["id"]
+    assert ctx.client.put(url + "/baseline", json={"job_id": first}, headers=headers).status_code == 200
+    assert _history(ctx, url, headers)["increment_count"] == 0
+
+    published = _carry_and_publish_approved(ctx, headers, reviewer, project, video, annotations)
+    new_id = published["annotations"][1]["id"]
+    assert _history(ctx, url, headers)["increment_count"] == 1
+    assert ctx.client.post(url, json={"baseline_id": first}, headers=headers).status_code == 422
+    invalid = {"purpose": "子集", "baseline_id": first, "category_ids": [annotations[1]["category_id"]]}
+    assert ctx.client.post(url, json=invalid, headers=headers).status_code in (400, 422)
+    delta = _export(ctx, project, headers, [], baseline_id=first, purpose=" 增 ")
+    assert delta["status"] == "succeeded", delta
+    with ctx.session_factory() as db:
+        assert db.get(BackgroundJob, delta["id"]).payload["submission_annotation_ids"] == [new_id]
+    with zipfile.ZipFile(_archive(ctx, delta)) as archive:
+        name, = [n for n in archive.namelist() if n.endswith("/annotation.json")]
+        assert json.loads(archive.read(name))["mouse_ids"] == [2]
+
+    page = _history(ctx, url, headers, limit=1, offset=0)
+    assert page["total"] == 2 and page["official_baseline_id"] == first and page["increment_count"] == 1
+    item, = page["items"]
+    assert item["id"] == delta["id"] and item["baseline_id"] == first and item["can_baseline"] is True
+    assert item["clip_count"] == 1 and item["purpose"] == "增"
+    preview = _history(ctx, url, headers, limit=1, offset=1, baseline_id=delta["id"])
+    assert preview["items"][0]["id"] == first and preview["total"] == 2
+    assert preview["official_baseline_id"] == first and preview["increment_count"] == 0
+    assert ctx.client.put(url + "/baseline", json={"job_id": delta["id"]}, headers=headers).status_code == 200
+    assert _history(ctx, url, headers)["increment_count"] == 0
+    assert _history(ctx, url, headers, baseline_id=first)["increment_count"] == 1
+    full = _export(ctx, project, headers)
+    page = _history(ctx, url, headers)
+    assert page["official_baseline_id"] == delta["id"] and page["items"][0]["clip_count"] == 2
+    assert page["items"][0]["id"] == full["id"] and page["items"][0]["baseline_id"] is None
+    with ctx.session_factory() as db:
+        clip = db.query(Clip).filter_by(submission_annotation_id=new_id).one()
+        clip.retired_at = datetime.utcnow()
+        clip.retired_reason = "taxonomy migration"
+        db.commit()
+    assert _history(ctx, url, headers, baseline_id=first)["increment_count"] == 0
+
+
+def test_export_baseline_requires_trusted_scope_and_exact_source(media_ctx):
+    ctx = media_ctx
+    headers, project, categories, _, _ = _approved(ctx)
+    url = f"/api/projects/{project['id']}/export"
+    # 显式选择恰好覆盖当前所有命中类别，仍不等于请求全类别。
+    subset = _export(ctx, project, headers, [categories[0]["id"]])
+    mixed = _export(ctx, project, headers, source="all")
+    manual, = _history(ctx, url, headers)["items"]
+    combined, = _history(ctx, url, headers, "all")["items"]
+    assert manual["id"] == subset["id"] and manual["all_categories"] is False
+    assert combined["id"] == mixed["id"] and combined["source"] == "all"
+    assert _history(ctx, url, headers, "heuristic")["total"] == 0
+    for item in (manual, combined):
+        assert item["can_baseline"] is False
+        assert ctx.client.put(url + "/baseline", json={"job_id": item["id"]}, headers=headers).status_code in (400, 422)
+    first = _export(ctx, project, headers)["id"]
+    for source in ("heuristic", "all"):
+        params = {"source": source, "baseline_id": first}
+        assert ctx.client.get(url + "/history", params=params, headers=headers).status_code in (400, 404, 422)
+        assert ctx.client.post(url, json={**params, "purpose": "跨来源"}, headers=headers).status_code in (400, 404, 422)
+
+
+def test_export_history_legacy_and_expired_download(media_ctx):
+    ctx = media_ctx
+    headers, project, *_ = _approved(ctx)
+    url = f"/api/projects/{project['id']}/export"
+    legacy = _export(ctx, project, headers)
+    current = _export(ctx, project, headers)
+    with ctx.session_factory() as db:
+        old = db.get(BackgroundJob, legacy["id"])
+        old.payload = {k: old.payload[k] for k in ("project_id", "category_ids", "submission_annotation_ids", "refs")}
+        db.get(BackgroundJob, current["id"]).expires_at = datetime(2000, 1, 1)
+        db.commit()
+    items = {row["id"]: row for row in _history(ctx, url, headers)["items"]}
+    old, expired = items[legacy["id"]], items[current["id"]]
+    assert old["purpose"] is None and old["operator"] is None and old["can_baseline"] is False
+    assert ctx.client.put(url + "/baseline", json={"job_id": old["id"]}, headers=headers).status_code in (400, 422)
+    download = ctx.client.get(f"{url}/history/{old['id']}/download", headers=headers)
+    assert download.status_code == 200 and download.content == _archive(ctx, legacy).read_bytes()
+    assert expired["downloadable"] is False and expired["can_baseline"] is True
+    assert ctx.client.get(f"{url}/history/{expired['id']}/download", headers=headers).status_code in (404, 410)
+    assert ctx.client.put(url + "/baseline", json={"job_id": expired["id"]}, headers=headers).status_code == 200
+
+
+def test_export_history_manager_and_project_isolation(media_ctx):
+    ctx = media_ctx
+    headers, project, *_ = _approved(ctx)
+    job_id = _export(ctx, project, headers)["id"]
+    other = ctx.client.post("/api/projects", json={"name": "隔离项目"}, headers=headers).json()
+    reviewer = auth_headers(ctx.client, "reviewer1", "pw123")
+    for pid, auth, denied in ((project["id"], reviewer, (403,)), (other["id"], headers, (400, 404))):
+        url = f"/api/projects/{pid}/export"
+        assert ctx.client.get(f"{url}/history/{job_id}/download", headers=auth).status_code in denied
+        assert ctx.client.put(url + "/baseline", json={"job_id": job_id}, headers=auth).status_code in denied
+        assert ctx.client.get(f"{url}/history?source=manual&baseline_id={job_id}", headers=auth).status_code in denied
+        assert ctx.client.post(url, json={"baseline_id": job_id, "purpose": "权限"}, headers=auth).status_code in denied
+    assert _history(ctx, f"/api/projects/{other['id']}/export", headers)["total"] == 0
+
+
 def test_export_worker_rejects_retired_frozen_clip(media_ctx):
     ctx = media_ctx
     _headers, project, _categories, _video, _annotations = _approved(ctx)
     with ctx.session_factory() as db:
-        job = enqueue_export_job(db, db.get(Project, project["id"]), None)
+        job = enqueue_export_job(db, db.get(Project, project["id"]), None, purpose="导出回归")
         clip = db.query(Clip).filter(Clip.submission_annotation_id.is_not(None)).one()
         clip.retired_at = datetime.utcnow(); clip.retired_reason = "taxonomy migration"; db.commit()
         with pytest.raises(MediaCommandError, match="no longer exists"):
@@ -114,7 +248,7 @@ def test_export_schedule_exception_fails_job_releases_key_and_allows_retry(media
     monkeypatch.setattr(worker, "schedule", fail_once)
 
     response = ctx.client.post(
-        f"/api/projects/{project['id']}/export", json={}, headers=headers)
+        f"/api/projects/{project['id']}/export", json={"purpose": "调度回归"}, headers=headers)
 
     assert response.status_code == 503
     with ctx.session_factory() as db:
@@ -128,10 +262,14 @@ def test_export_schedule_exception_fails_job_releases_key_and_allows_retry(media
             dedupe_key=export_dedupe_key(project["id"])).count() == 0
 
     retry = ctx.client.post(
-        f"/api/projects/{project['id']}/export", json={}, headers=headers)
+        f"/api/projects/{project['id']}/export", json={"purpose": "重试"}, headers=headers)
     assert retry.status_code == 201, retry.text
     assert retry.json()["id"] != failed_id
     assert retry.json()["status"] == "succeeded"
+    url = f"/api/projects/{project['id']}/export"
+    failed_item = next(row for row in _history(ctx, url, headers)["items"] if row["id"] == failed_id)
+    assert failed_item["status"] == "failed" and not failed_item["can_baseline"] and not failed_item["downloadable"]
+    assert ctx.client.put(url + "/baseline", json={"job_id": failed_id}, headers=headers).status_code in (400, 422)
 
 
 def test_export_schedule_exception_preserves_job_claimed_by_worker(media_ctx, monkeypatch):
@@ -153,7 +291,7 @@ def test_export_schedule_exception_preserves_job_claimed_by_worker(media_ctx, mo
     monkeypatch.setattr(ctx.app.state.export_worker, "schedule", claim_then_fail)
 
     response = ctx.client.post(
-        f"/api/projects/{project['id']}/export", json={}, headers=headers)
+        f"/api/projects/{project['id']}/export", json={"purpose": "调度回归"}, headers=headers)
 
     assert response.status_code == 503
     with ctx.session_factory() as db:
@@ -164,7 +302,7 @@ def test_export_schedule_exception_preserves_job_claimed_by_worker(media_ctx, mo
         assert running.dedupe_key == active_key
 
     duplicate = ctx.client.post(
-        f"/api/projects/{project['id']}/export", json={}, headers=headers)
+        f"/api/projects/{project['id']}/export", json={"purpose": "重复调度"}, headers=headers)
     assert duplicate.status_code == 409
 
 
@@ -229,7 +367,7 @@ def test_payload_freezes_submission_annotation_category_and_snapshot_ids(media_c
     worker = ctx.app.state.export_worker; worker.synchronous = False
     with ctx.session_factory() as db:
         job = __import__("app.export_jobs", fromlist=["enqueue_export_job"]).enqueue_export_job(
-            db, db.get(Project, project["id"]), [])
+            db, db.get(Project, project["id"]), [], purpose="导出回归")
         payload = job.payload
         assert payload["category_ids"] == [categories[0]["id"]]
         assert len(payload["submission_ids"]) == len(payload["submission_annotation_ids"]) == 1
@@ -243,7 +381,7 @@ def test_superseded_frozen_submission_completes_without_current_draft_reads(medi
     try:
         with ctx.session_factory() as db:
             job = __import__("app.export_jobs", fromlist=["enqueue_export_job"]).enqueue_export_job(
-                db, db.get(Project, project["id"]), [])
+                db, db.get(Project, project["id"]), [], purpose="导出回归")
             job_id = job.id
             submission = db.query(Submission).filter_by(status="approved").one()
             submission.status = "superseded"
@@ -381,7 +519,7 @@ def test_no_eligible_rows_returns_400_without_job(media_ctx):
     ctx = media_ctx
     headers, project, categories, _video, _annotations = _approved(ctx)
     response = ctx.client.post(f"/api/projects/{project['id']}/export",
-                               json={"category_ids": [categories[1]["id"]]}, headers=headers)
+                               json={"purpose": "类别回归", "category_ids": [categories[1]["id"]]}, headers=headers)
     assert response.status_code == 400
     with ctx.session_factory() as db:
         assert db.query(BackgroundJob).filter_by(job_type="export").count() == 0
@@ -393,7 +531,7 @@ def test_export_category_ids_reject_booleans_without_job(media_ctx):
 
     response = ctx.client.post(
         f"/api/projects/{project['id']}/export",
-        json={"category_ids": [True]},
+        json={"purpose": "类别回归", "category_ids": [True]},
         headers=headers,
     )
 
@@ -408,7 +546,7 @@ def test_opaque_token_is_high_entropy_and_retry_stable(media_ctx):
     worker = ctx.app.state.export_worker; worker.synchronous = False
     with ctx.session_factory() as db:
         job = __import__("app.export_jobs", fromlist=["enqueue_export_job"]).enqueue_export_job(
-            db, db.get(Project, project["id"]), [])
+            db, db.get(Project, project["id"]), [], purpose="导出回归")
         token = job.payload["refs"][0]["opaque_token"]
         assert re.fullmatch(r"[0-9a-f]{32}", token)
         assert token != format(job.payload["refs"][0]["submission_annotation_id"], "032x")
@@ -460,7 +598,7 @@ def test_missing_submission_clip_row_is_not_invented(media_ctx):
     ctx = media_ctx
     headers, project, _categories, _video, _annotations = _approved(ctx)
     _remove_submission_clips(ctx)
-    response = ctx.client.post(f"/api/projects/{project['id']}/export", json={}, headers=headers)
+    response = ctx.client.post(f"/api/projects/{project['id']}/export", json={"purpose": "缺失片段"}, headers=headers)
     assert response.status_code == 400
     with ctx.session_factory() as db:
         assert db.query(BackgroundJob).filter_by(job_type="export").count() == 0
@@ -511,7 +649,7 @@ def test_current_export_startup_recovers_processing_clip_and_reruns(media_ctx):
     try:
         with ctx.session_factory() as db:
             job = __import__("app.export_jobs", fromlist=["enqueue_export_job"]).enqueue_export_job(
-                db, db.get(Project, project["id"]), [])
+                db, db.get(Project, project["id"]), [], purpose="导出回归")
             job_id = job.id
             job.status, job.attempts = "running", 1
             clip = db.query(Clip).filter(Clip.submission_annotation_id.is_not(None)).one()
@@ -606,7 +744,7 @@ def test_staging_cleanup_failure_keeps_published_export_running_and_not_requeued
     try:
         with ctx.session_factory() as db:
             queued = __import__("app.export_jobs", fromlist=["enqueue_export_job"]).enqueue_export_job(
-                db, db.get(Project, project["id"]), [])
+                db, db.get(Project, project["id"]), [], purpose="导出回归")
             job_id = queued.id
         real_rmtree = shutil.rmtree
 
@@ -659,7 +797,7 @@ def test_colliding_category_directories_use_frozen_opaque_tokens(media_ctx, monk
     worker = ctx.app.state.export_worker; worker.synchronous = False
     with ctx.session_factory() as db:
         job = __import__("app.export_jobs", fromlist=["enqueue_export_job"]).enqueue_export_job(
-            db, db.get(Project, project["id"]), [])
+            db, db.get(Project, project["id"]), [], purpose="导出回归")
         directories = list(job.payload["category_directories"].values())
         tokens = job.payload["category_tokens"]
         assert len({name.casefold() for name in directories}) == 2

@@ -4086,6 +4086,23 @@ a:focus-visible,
 }
 
 /* 导出范围 */
+.export-options {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+.export-options textarea { min-height: 60px; resize: vertical; }
+.export-record {
+  padding: 12px 0;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.export-record + .export-record { border-top: 1px solid var(--border); }
+
 .export-scope-tag {
   font-size: 11px;
   color: var(--text-3);

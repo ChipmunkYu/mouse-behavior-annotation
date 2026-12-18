@@ -69,6 +69,7 @@ def _setup(ctx, headers, *, annotations=1, start_times=None, storage_path="src.m
             f"/api/projects/{project['id']}/videos/{video['id']}/annotations",
             json={
                 "category_id": cat["id"],
+                "mouse_ids": list(range(1, cat["mouse_count_min"] + 1)),
                 "start_time": times[i],
                 "end_time": times[i] + 2.0,
                 "start_frame": int(times[i] * 25),
@@ -645,11 +646,16 @@ def test_inactive_member_cannot_access_media_export_or_jobs(media_ctx):
         f"/api/projects/{project['id']}/jobs/{job_id}",
         f"/api/projects/{project['id']}/export/status",
         f"/api/projects/{project['id']}/export/download",
+        f"/api/projects/{project['id']}/export/history?source=manual",
+        f"/api/projects/{project['id']}/export/history/{job_id}/download",
     ]
     assert all(ctx.client.get(url, headers=inactive).status_code == 403 for url in urls)
     assert _generate(ctx, project, video, inactive).status_code == 403
+    assert ctx.client.put(
+        f"/api/projects/{project['id']}/export/baseline", json={"job_id": job_id}, headers=inactive
+    ).status_code == 403
     assert ctx.client.post(
-        f"/api/projects/{project['id']}/export", json={}, headers=inactive
+        f"/api/projects/{project['id']}/export", json={"purpose": "权限回归"}, headers=inactive
     ).status_code == 403
 
 
@@ -773,7 +779,7 @@ def test_render_submission_clip_files_passes_inclusive_frame_count(tmp_path):
     settings = SimpleNamespace(clips_dir=tmp_path / "clips", thumbnails_dir=tmp_path / "thumbs")
     snapshot_fps = 30.012237198451
     snapshot = SimpleNamespace(fps=snapshot_fps, frame_count=100, width=1280, height=720)
-    submission = SimpleNamespace(id=7, detection_snapshot=snapshot)
+    submission = SimpleNamespace(id=7, detection_snapshot=snapshot, video=SimpleNamespace(source="manual"))
     annotation = SimpleNamespace(id=9, submission_id=7, start_time=1.0, end_time=3.0,
                                  start_frame=25, end_frame=74, crop_region=None)
     clip = SimpleNamespace(annotation_id=None, source_revision=None, clip_path=None,
@@ -1021,6 +1027,7 @@ def test_absolute_storage_path_within_videos_dir_ok(media_ctx):
         f"/api/projects/{project['id']}/videos/{video['id']}/annotations",
         json={
             "category_id": categories[0]["id"],
+            "mouse_ids": list(range(1, categories[0]["mouse_count_min"] + 1)),
             "start_time": 1.0,
             "end_time": 3.0,
             "start_frame": 25,

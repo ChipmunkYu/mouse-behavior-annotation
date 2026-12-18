@@ -86,7 +86,7 @@ def test_new_export_excludes_archived_and_frozen_job_rechecks(media_ctx):
     ctx = media_ctx
     headers, project, _, video, _ = _approved(ctx)
     with ctx.session_factory() as db:
-        job = enqueue_export_job(db, db.get(Project, project["id"]), None)
+        job = enqueue_export_job(db, db.get(Project, project["id"]), None, purpose="归档回归")
         job_id = job.id
     _archive(ctx, video["id"])
 
@@ -95,7 +95,10 @@ def test_new_export_excludes_archived_and_frozen_job_rechecks(media_ctx):
         with pytest.raises(MediaCommandError, match="no longer exists"):
             ctx.app.state.export_worker._frozen_rows(
                 db, db.get(BackgroundJob, job_id), require_ready=False)
-    response = ctx.client.post(f"/api/projects/{project['id']}/export", json={}, headers=headers)
+    ctx.app.state.export_worker._run_job(job_id)
+    with ctx.session_factory() as db:
+        assert db.get(BackgroundJob, job_id).status == "failed"
+    response = ctx.client.post(f"/api/projects/{project['id']}/export", json={"purpose": "归档回归"}, headers=headers)
     assert response.status_code == 400
 
 
@@ -119,7 +122,7 @@ def test_nonarchived_export_subset_still_works(media_ctx):
     assert _review(ctx, headers, project, current, "approved").status_code == 200
     _archive(ctx, archived["id"])
 
-    response = ctx.client.post(f"{base}/export", json={"category_ids": [categories[1]["id"]]},
+    response = ctx.client.post(f"{base}/export", json={"purpose": "归档回归", "category_ids": [categories[1]["id"]]},
                                headers=headers)
     assert response.status_code == 201, response.text
     assert response.json()["status"] == "succeeded"

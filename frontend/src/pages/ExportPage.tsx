@@ -3,7 +3,7 @@
  * - 统计摘要：可导出总数 / 已生成 / 缺失；独立显示当前驻留素材数，不作单调进度条
  *   （缺失 = 视频片段尚未生成；导出任务的后台 worker 可在打包前补生成）
  * - 导出范围：按类别多选 chips（复用片段库 categories 计数接口 + 类别 API 取色），
- *   全部 = 不传 category_ids；「开始导出 ZIP」按钮仅 owner / admin 可见
+ *   全部 = category_ids: []；「开始导出 ZIP」按钮仅 owner / admin 可见
  * - 导出内容预览：每独立片段目录的四文件结构；本页只发起并监控
  *   后台导出任务，不在浏览器请求内同步调用 ffmpeg
  * - 导出任务：发起后轮询 export/status 直至任务落定（与媒体面板同规则，4s 一次），
@@ -17,6 +17,10 @@ import { Link, useParams } from "react-router-dom";
 import {
   createExport,
   fetchExportDownload,
+  getExportHistory,
+  setExportBaseline,
+  HISTORY_LIMIT,
+  type ExportHistory,
   getExportStatus,
   listCategories,
   listClipCategories,
@@ -38,6 +42,7 @@ import { formatDate } from "../utils/format";
 
 /** 导出任务轮询间隔（与媒体生成面板一致）。 */
 const POLL_INTERVAL_MS = 4000;
+const SOURCES = { manual: "人工", heuristic: "启发式", all: "全部" };
 
 const PHASE_LABELS: Record<NonNullable<ExportJob["phase"]>, string> = {
   queued: "等待导出", building: "准备素材与打包", validating: "校验压缩包",
@@ -168,6 +173,7 @@ function SummaryCard({
 /* ================= 导出范围 ================= */
 
 function ScopeCard({
+  children, incremental, valid,
   project,
   counts,
   categoryById,
@@ -179,6 +185,9 @@ function ScopeCard({
   onExport,
   exportError,
 }: {
+  children: React.ReactNode;
+  incremental: boolean;
+  valid: boolean;
   project: Project | null;
   counts: ClipCategoryCount[];
   categoryById: Map<number, Category>;
@@ -204,7 +213,8 @@ function ScopeCard({
       title="导出范围"
       extra={<span className="export-scope-tag">{scopeLabel}</span>}
     >
-      <div className="chip-row" role="group" aria-label="按类别选择导出范围">
+      {canExport && children}
+      {!incremental && <div className="chip-row" role="group" aria-label="按类别选择导出范围">
         <button
           type="button"
           className={selected.length === 0 ? "chip active" : "chip"}
@@ -234,14 +244,14 @@ function ScopeCard({
             </button>
           );
         })}
-      </div>
+      </div>}
 
       <div className="export-actions">
         {canExport ? (
           <button
             type="button"
             className="btn btn-primary"
-            disabled={exporting || busy}
+            disabled={exporting || busy || !valid}
             onClick={onExport}
             title={busy ? "已有导出任务进行中，请等待完成" : "在后台准备并打包所选类别的审核通过片段，无需等待素材缓存就绪"}
           >
@@ -474,12 +484,21 @@ function JobPanel({
 
 export default function ExportPage() {
   const { projectId } = useParams<{ projectId: string }>();
-  const pid = Number(projectId);
-
-  const [project, setProject] = useState<Project | null>(null);
   const [source, setSource] = useState<SourceScope>("manual");
-  const scopeRef = useRef("");
-  scopeRef.current = `${pid}:${source}`;
+  return <ExportWorkspace key={`${projectId}:${source}`} pid={Number(projectId)} source={source} setSource={setSource} />;
+}
+
+function ExportWorkspace({ pid, source, setSource }: { pid: number; source: SourceScope; setSource: (s: SourceScope) => void }) {
+  const [project, setProject] = useState<Project | null>(null);
+  const statusRequest = useRef(0);
+  const [purpose, setPurpose] = useState("");
+  const purposeField = useRef<HTMLTextAreaElement>(null);
+  const [mode, setMode] = useState<"full" | "official" | number>("full");
+  const [offset, setOffset] = useState(0);
+  const [revision, refreshHistory] = useState(0);
+  const [history, setHistory] = useState<ExportHistory | null>(null);
+  const [historyError, setHistoryError] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [categories, setCategories] = useState<Category[]>([]);
   const [counts, setCounts] = useState<ClipCategoryCount[]>([]);
   const [status, setStatus] = useState<ExportStatus | null>(null);
@@ -506,39 +525,70 @@ export default function ExportPage() {
   const busy = isJobBusy(status?.latest_job);
   const preparationBusy = status?.preparation?.state === "pending" || status?.preparation?.state === "preparing";
   const polling = busy || preparationBusy;
+  const canManage = project?.role === "owner" || project?.role === "admin";
+  const incremental = mode !== "full";
+  const customId = typeof mode === "number" ? mode : undefined;
+  const baselineId = customId ?? history?.official_baseline_id;
+  const length = Array.from(purpose.trim()).length;
+  const valid = canManage && !saving && length > 0 && length <= 500 && (!incremental ||
+    (source !== "all" && baselineId != null && (history?.increment_count ?? 0) > 0));
+
+  useEffect(() => {
+    let active = true;
+    setHistory(null);
+    setHistoryError(false);
+    getExportHistory(pid, source, offset, customId).then((data) => {
+      if (active) setHistory(data);
+    }).catch(() => { if (active) setHistoryError(true); });
+    return () => { active = false; };
+  }, [pid, source, offset, customId, revision, busy]);
+
+  async function confirmBaseline(id: number) {
+    if (!window.confirm(`将任务 #${id} 设为「${SOURCES[source]}」正式基线？后续增量将默认从此任务开始。`)) return;
+    setSaving(true);
+    setExportError(null);
+    try {
+      await setExportBaseline(pid, id);
+      if (incremental) setMode("official");
+      setNotice(`已将任务 #${id} 设为正式基线。`);
+    } catch {
+      setExportError("设置正式基线失败，请刷新后重试。");
+    } finally {
+      refreshHistory(n => n + 1);
+      setSaving(false);
+    }
+  }
 
   /* ---------- 状态与元数据加载 ---------- */
   const loadStatus = useCallback(
     async (silent = false) => {
-      const requestedScope = `${pid}:${source}`;
+      const request = ++statusRequest.current;
       if (!silent) setLoading(true);
       try {
         const st = await getExportStatus(pid, source);
-        if (scopeRef.current !== requestedScope) return;
+        if (request !== statusRequest.current) return;
         if ((st.source ?? "manual") !== source) throw new ApiError(409, "导出来源与当前选择不一致，请刷新；不会提供其他来源的下载。");
         setStatus(st);
         setStatusError(null);
       } catch (err) {
-        if (scopeRef.current !== requestedScope) return;
+        if (request !== statusRequest.current) return;
         if (!silent) {
           setStatusError("加载导出状态失败，请刷新重试；请确认当前导出来源。");
         }
       } finally {
-        if (!silent && scopeRef.current === requestedScope) setLoading(false);
+        if (request === statusRequest.current) setLoading(false);
       }
     },
     [pid, source]
   );
 
   const loadMeta = useCallback(async () => {
-    const requestedScope = `${pid}:${source}`;
     try {
       const [projs, cnts, cats] = await Promise.all([
         listProjects(),
         listClipCategories(pid, source),
         listCategories(pid),
       ]);
-      if (scopeRef.current !== requestedScope) return;
       setProject(projs.find((p) => p.id === pid) ?? null);
       setCounts(cnts);
       setCategories(cats);
@@ -548,11 +598,6 @@ export default function ExportPage() {
   }, [pid, source]);
 
   useEffect(() => {
-    setSelected([]);
-    setStatus(null);
-    setExportError(null);
-    setDownloadError(null);
-    setNotice(null);
     void loadMeta();
     void loadStatus();
   }, [pid, loadMeta, loadStatus]);
@@ -585,21 +630,25 @@ export default function ExportPage() {
   const selectAll = useCallback(() => setSelected([]), []);
 
   /* ---------- 发起导出 ---------- */
-  const handleExport = useCallback(async () => {
-    if (exporting || busy) return;
+  async function handleExport() {
+    if (exporting || busy || !valid) return;
     setExporting(true);
     setExportError(null);
     setNotice(null);
     try {
+      const allSelected = counts.length > 0 && counts.every(c => selected.includes(c.category_id));
+      const category_ids = incremental || allSelected ? [] : selected;
       const job = await createExport(pid, {
-        source,
-        category_ids: selected.length > 0 ? selected : undefined,
+        source, purpose: purpose.trim(), category_ids,
+        ...(incremental && baselineId != null ? { baseline_id: baselineId } : {}),
       });
+      setOffset(0);
+      if (customId != null) setMode("official");
       // 先用返回的 Job 立即渲染任务卡，轮询随后接管最新状态
       setStatus((prev) =>
         prev
-          ? { ...prev, latest_job: job, source, category_ids: selected }
-          : { latest_job: job, source, category_ids: selected, exportable_count: 0, ready_count: 0, missing_count: 0, missing_clips: [] }
+          ? { ...prev, latest_job: job, source, category_ids }
+          : { latest_job: job, source, category_ids, exportable_count: 0, ready_count: 0, missing_count: 0, missing_clips: [] }
       );
       setNotice("导出任务已发起，后台将准备素材并打包。");
       void loadStatus(true);
@@ -612,17 +661,18 @@ export default function ExportPage() {
         setExportError("发起导出失败，请重试；如仍失败，请联系管理员。");
       }
     } finally {
+      refreshHistory(n => n + 1);
       setExporting(false);
     }
-  }, [pid, exporting, busy, selected, loadStatus, source]);
+  }
 
   /* ---------- 下载导出包（Bearer blob，与视频流同理） ---------- */
-  const handleDownload = useCallback(async () => {
+  const handleDownload = useCallback(async (jobId?: number) => {
     if (downloading) return;
     setDownloading(true);
     setDownloadError(null);
     try {
-      const { blob, filename } = await fetchExportDownload(pid, source);
+      const { blob, filename } = await fetchExportDownload(pid, source, jobId);
       const link = document.createElement("a");
       link.href = URL.createObjectURL(blob);
       link.download = filename;
@@ -631,7 +681,7 @@ export default function ExportPage() {
       link.remove();
       // 延迟回收 object URL，确保下载请求已完成携带 blob
       window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-      setNotice(`已开始下载「${filename}」，导出包 7 天内有效，请及时保存。`);
+      setNotice(`已开始下载「${filename}」，请及时保存。`);
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : "下载导出包失败");
     } finally {
@@ -654,8 +704,8 @@ export default function ExportPage() {
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => void loadStatus()}
-            disabled={loading}
+            onClick={() => { void loadStatus(); void loadMeta(); refreshHistory(n => n + 1); setNotice(null); setExportError(null); setDownloadError(null); }}
+            disabled={loading || saving || exporting}
           >
             刷新
           </button>
@@ -666,7 +716,12 @@ export default function ExportPage() {
         <div className="ok-box" role="status">✓ {notice}</div>
       ) : null}
       {statusError ? <div className="error-box" role="alert">⚠ {statusError}</div> : null}
-      <label className="field">导出来源<select className="select" aria-label="导出来源" value={source} disabled={exporting || downloading} onChange={(event) => { setStatus(null); setSource(event.target.value as SourceScope); }}><option value="manual">人工</option><option value="heuristic">启发式</option><option value="all">全部</option></select><span>默认仅人工；选择全部才会混合。统计、任务与下载使用同一来源范围。</span></label>
+      <label className="field">导出来源
+        <select className="select" aria-label="导出来源" value={source} disabled={exporting || downloading || saving} onChange={e => setSource(e.target.value as SourceScope)}>
+          {Object.entries(SOURCES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+        <span>历史仅显示所选来源。「全部」仅显示混合来源任务，不能增量导出。</span>
+      </label>
 
       <div className="export-body">
         <div className="export-col">
@@ -675,14 +730,35 @@ export default function ExportPage() {
             project={project}
             counts={counts}
             categoryById={categoryById}
-            selected={selected}
+            selected={incremental ? [] : selected}
+            incremental={incremental}
+            valid={valid}
             onToggle={toggleCategory}
             onSelectAll={selectAll}
             exporting={exporting}
             busy={busy}
             onExport={() => void handleExport()}
             exportError={exportError}
-          />
+          >
+            <fieldset className="export-options" disabled={saving || exporting}>
+              {source !== "all" && <>
+                <div className="chip-row" role="group" aria-label="导出方式">
+                  <button className={`chip ${!incremental ? "active" : ""}`} aria-pressed={!incremental} onClick={() => setMode("full")}>全量导出</button>
+                  <button className={`chip ${incremental ? "active" : ""}`} aria-pressed={incremental} onClick={() => setMode("official")}>增量导出</button>
+                </div>
+                {incremental && <div className="field-hint" role="status">
+                  {!history ? (historyError ? "预览失败，请刷新。" : "正在预览…") : baselineId == null ? "暂无正式基线，请从导出历史选择。" : <>
+                    {customId == null ? "正式基线" : "本次基线"} #{baselineId} · {history.increment_count == null ? "无法预览" : `新增 ${history.increment_count} 个片段`}，以入队时为准。
+                  </>}
+                  {customId != null && <button className="btn btn-sm" onClick={() => setMode("official")}>恢复正式基线</button>}
+                </div>}
+              </>}
+              <label className="field">导出用途（必填，1–500 字）
+                <textarea ref={purposeField} className="input" required aria-label="导出用途" rows={2} placeholder="例如：12 月行为识别模型训练集更新" value={purpose} onChange={e => setPurpose(e.target.value)} />
+              </label>
+              {length > 500 && <span role="alert">用途超过 500 字，请精简。</span>}
+            </fieldset>
+          </ScopeCard>
           <Card title="导出任务">
             {status?.latest_job ? <p className="field-hint">此任务来源：{({ manual: "人工", heuristic: "启发式", all: "全部" })[status.source ?? "manual"]} · 类别：{status.category_ids?.length ? status.category_ids.map((id) => categoryById.get(id)?.name ?? `#${id}`).join("、") : "全部类别"}</p> : null}
             <JobPanel
@@ -696,6 +772,37 @@ export default function ExportPage() {
         </div>
         <div className="export-col">
           <PreviewCard project={project} pid={pid} />
+          <Card title="导出历史" extra={history && <span className="export-scope-tag">共 {history.total} 条</span>}>
+            {historyError ? <div role="alert">历史加载失败，请刷新重试。</div> : !history ? <Loading text="加载历史…" /> : <>
+              {source !== "all" && <div className="field-hint">正式基线：{history.official_baseline_id == null ? "未设置" : `#${history.official_baseline_id}`} · 导出完成后不会自动更新</div>}
+              {!history.items.length && <p className="field-hint">当前来源暂无导出记录</p>}
+              {history.items.map(item => {
+                const official = item.id === history.official_baseline_id;
+                const eligible = canManage && source !== "all" && item.source === source && item.can_baseline && item.all_categories && item.status === "succeeded";
+                return <article className="export-record" key={item.id}>
+                  <strong>#{item.id} · {JOB_LABELS[item.status] ?? item.status} · {item.clip_count} 个片段{official && " · 正式基线"}</strong>
+                  <div className="field-hint">{formatDate(item.created_at)} · 操作者：{item.operator || "未知"}</div>
+                  <div>{SOURCES[item.source] ?? "未知"} · {item.baseline_id == null ? "全量" : `增量（基线 #${item.baseline_id}）`} · {item.all_categories ? "全部类别" : item.category_ids.map(id => categoryById.get(id)?.name ?? `#${id}`).join("、") || "类别未知"}</div>
+                  <div>用途：{item.purpose || "未知"}</div>
+                  <div className="export-actions">
+                    {item.downloadable ? <button className="btn btn-sm" disabled={downloading} onClick={() => void handleDownload(item.id)}>下载 ZIP</button> : <span className="field-hint">ZIP 不可下载</span>}
+                    {eligible && <>
+                      <button className="btn btn-sm" disabled={saving || exporting} onClick={() => {
+                        setMode(item.id);
+                        purposeField.current?.focus();
+                      }}>以此为基线预览</button>
+                      {!official && <button className="btn btn-sm" disabled={saving || exporting} onClick={() => void confirmBaseline(item.id)}>设为正式基线</button>}
+                    </>}
+                  </div>
+                </article>;
+              })}
+              {(offset > 0 || history.total > HISTORY_LIMIT) && <div className="export-actions">
+                <button className="btn btn-sm" disabled={!offset} onClick={() => setOffset(offset - HISTORY_LIMIT)}>上一页</button>
+                第 {offset / HISTORY_LIMIT + 1} 页
+                <button className="btn btn-sm" disabled={offset + HISTORY_LIMIT >= history.total} onClick={() => setOffset(offset + HISTORY_LIMIT)}>下一页</button>
+              </div>}
+            </>}
+          </Card>
         </div>
       </div>
     </div>

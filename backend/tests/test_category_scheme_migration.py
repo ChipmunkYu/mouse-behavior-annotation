@@ -3,7 +3,7 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import DBAPIError
 
 from app import database as db_mod
-from app.migration import current_revision, run_migrations, upgrade_to
+from app.migration import current_revision, run_migrations, schema_head, upgrade_to
 
 
 def _execute_rejected(conn, statement):
@@ -71,7 +71,7 @@ def test_populated_0012_to_0013_preserves_legacy_rows_and_installs_barriers(tmp_
 
     engine.dispose()
     run_migrations(url)
-    assert current_revision(url) == "0018"
+    assert current_revision(url) == schema_head()
     db_mod.configure_engine(url)
     with db_mod.engine.connect() as conn:
         row = conn.execute(text(

@@ -33,7 +33,7 @@ def test_publication_source_owner(media_ctx, monkeypatch, interrupt):
         if interrupt == "export":
             with ctx.session_factory() as db:
                 project = db.query(Project).first()
-                export_jobs.enqueue_export_job(db, project, None)
+                export_jobs.enqueue_export_job(db, project, None, purpose="预热回归")
 
     def build(db, job):
         assert copies and all(not path.exists() for path in copies)

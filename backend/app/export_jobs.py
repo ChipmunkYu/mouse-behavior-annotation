@@ -17,7 +17,7 @@ from pathlib import Path
 
 from sqlalchemy import func, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer, joinedload
 
 from .effective_detections import effective_detection_query
 from .export_contract import (FILES, safe_part, transform_detection, validate_clip_directory,
@@ -29,7 +29,7 @@ from .media_jobs import (WorkerCleanupIncomplete, _cleanup_incomplete_error,
                          claim_and_render_submission_clip, clip_entities_ready,
                          reset_interrupted_job_clips, resolve_entity_path, stage_submission_input)
 from .database_observability import logged_db_job
-from .models import (BackgroundJob, Clip, DetectionSnapshotState, Project, RawDetection,
+from .models import (BackgroundJob, Clip, ClipPublication, DetectionSnapshotState, Project, RawDetection,
                      Submission, SubmissionAnnotation, Video)
 from .submission_media_plan import build_submission_media_plan
 from .submission_service import validate_snapshot_integrity
@@ -52,16 +52,38 @@ def _release_export_key(job: BackgroundJob) -> None:
     job.dedupe_key = f"export:project:{job.project_id}:history:{job.id}"
 
 
-def latest_export_job(db: Session, project_id: int, source="manual", *, succeeded=False) -> BackgroundJob | None:
+def export_query(db, project_id, source=None):
     query = db.query(BackgroundJob).filter_by(job_type=JOB_TYPE_EXPORT, project_id=project_id)
+    if source is None:
+        return query
+    return query.filter_by(export_source=source)
+
+
+def latest_export_job(db: Session, project_id: int, source="manual", *, succeeded=False) -> BackgroundJob | None:
+    query = export_query(db, project_id, source)
     if succeeded:
         query = query.filter_by(status="succeeded")
-    return next((job for job in query.order_by(BackgroundJob.id.desc())
-                 if (job.payload or {}).get("source", "manual") == source), None)
+    return query.order_by(BackgroundJob.id.desc()).first()
 
 
-def asset_rows(db: Session, project_id: int, category_ids: list[int] | None,
-               submission_annotation_ids: list[int] | None = None, *, source="manual"):
+def can_baseline(job):
+    summary = job.export_summary or {}
+    return (job.status == 'succeeded' and job.export_source in ('manual', 'heuristic')
+            and summary.get('version') == 1 and summary.get('all_categories') is True
+            and summary.get('source') == job.export_source and summary.get('project_id') == job.project_id
+            and type(summary.get('high_watermark')) is int and summary['high_watermark'] > 0
+            and summary.get('clip_count', 0) > 0)
+
+
+def require_baseline(db, project_id, job_id, source=None):
+    job = export_query(db, project_id, source).options(defer(BackgroundJob.payload)).filter_by(id=job_id).first()
+    if job is None or not can_baseline(job):
+        raise ValueError('Invalid export baseline')
+    return job
+
+
+def asset_query(db: Session, project_id: int, category_ids: list[int] | None,
+                submission_annotation_ids: list[int] | None = None, *, source="manual"):
     """Read published submission-bound Clip assets (status API/enqueue only).
 
     Authority is the immutable ``Clip`` row bound to its ``SubmissionAnnotation``;
@@ -79,18 +101,50 @@ def asset_rows(db: Session, project_id: int, category_ids: list[int] | None,
         query = query.filter(SubmissionAnnotation.category_id.in_(category_ids))
     if submission_annotation_ids is not None:
         query = query.filter(SubmissionAnnotation.id.in_(submission_annotation_ids))
-    return query.order_by(SubmissionAnnotation.start_frame, SubmissionAnnotation.id).all()
+    return query
 
 
-def enqueue_export_job(db: Session, project: Project, category_ids: list[int] | None, *, source="manual") -> BackgroundJob | None:
+def asset_rows(db, project_id, category_ids, submission_annotation_ids=None, *, source="manual"):
+    return asset_query(db, project_id, category_ids, submission_annotation_ids, source=source).order_by(
+        SubmissionAnnotation.start_frame, SubmissionAnnotation.id).all()
+
+
+def publication_query(db, project_id, source, category_ids, baseline_id):
+    query = asset_query(db, project_id, category_ids, source=source).join(
+        ClipPublication, ClipPublication.clip_id == Clip.id)
+    if baseline_id is not None:
+        if category_ids or source == 'all':
+            raise ValueError('Incremental export requires a single source and all categories')
+        baseline = require_baseline(db, project_id, baseline_id, source)
+        query = query.filter(ClipPublication.sequence > baseline.export_summary['high_watermark'])
+    return query
+
+
+def enqueue_export_job(db: Session, project: Project, category_ids: list[int] | None, *,
+                       purpose: str, source="manual", operator=None, baseline_id=None,
+                       acquire_videos=None) -> BackgroundJob | None:
+    if not isinstance(purpose, str) or not 1 <= len(purpose.strip()) <= 500:
+        raise ValueError('Invalid export purpose')
+    purpose = purpose.strip()
     requested = sorted(set(category_ids or []))
-    rows = asset_rows(db, project.id, requested or None, source=source)
+    # SQLite 的隐式 SELECT 不开启读事务。首次读取前保留写权，直到快照入队。
+    if not db.connection().connection.driver_connection.in_transaction:
+        db.execute(text('BEGIN IMMEDIATE'))
+    if db.query(BackgroundJob.id).filter_by(dedupe_key=export_dedupe_key(project.id)).first():
+        db.commit()
+        return None
+    published = (publication_query(db, project.id, source, requested, baseline_id)
+                 .add_columns(ClipPublication.sequence).options(joinedload(Submission.detection_snapshot))
+                 .order_by(SubmissionAnnotation.start_frame, SubmissionAnnotation.id).all())
+    rows = [(a, s, c) for a, s, c, _ in published]
+    sequences = {c.id: seq for _, _, c, seq in published}
     # Empty means all concrete categories actually represented by published assets now.
     represented = {annotation.category_id for annotation, _submission, _clip in rows}
     frozen_categories = requested if requested else sorted(represented)
-    rows = [row for row in rows if row[0].category_id in represented]
     if not rows:
         raise ValueError("No published clip assets are eligible for export")
+    if acquire_videos:
+        acquire_videos(sorted({s.video_id for _, s, _ in rows}))
     used_categories: set[str] = set()
     category_directories = {}
     category_tokens = {str(category_id): secrets.token_hex(16) for category_id in frozen_categories}
@@ -113,6 +167,7 @@ def enqueue_export_job(db: Session, project: Project, category_ids: list[int] | 
     annotation_ids = [annotation.id for annotation, _submission, _clip in rows]
     batch = cache.context_batch(db, rows)
     refs = [{"submission_id": submission.id, "submission_annotation_id": annotation.id,
+             "publication_sequence": sequences[clip.id],
              "snapshot_id": submission.detection_snapshot_id,
              "source_media_revision": submission.source_media_revision,
              "source_sha256": submission.source_video_sha256,
@@ -125,11 +180,15 @@ def enqueue_export_job(db: Session, project: Project, category_ids: list[int] | 
              "context": cache.frozen_context(db, annotation, submission, clip, batch),
              "distance_scale": cache.distance_scale(submission)}
             for annotation, submission, clip in rows]
+    summary = dict(version=1, project_id=project.id, source=source, purpose=purpose, operator=operator,
+                   all_categories=not requested, category_ids=frozen_categories, clip_count=len(rows),
+                   baseline_id=baseline_id, high_watermark=max(sequences.values()))
     result = db.execute(sqlite_insert(BackgroundJob).values(
         project_id=project.id, job_type=JOB_TYPE_EXPORT, status="queued", progress=0,
+        export_source=source, export_summary=summary,
         dedupe_key=export_dedupe_key(project.id), payload={
             "contract_version": 1, "project_id": project.id, "category_ids": frozen_categories,
-            "source": source,
+            "source": source, "export_snapshot": summary,
             "preparation_version": 1,
             "category_directories": category_directories, "category_tokens": category_tokens,
             "submission_ids": submission_ids, "submission_annotation_ids": annotation_ids,
@@ -138,7 +197,7 @@ def enqueue_export_job(db: Session, project: Project, category_ids: list[int] | 
     db.commit()
     if result.rowcount != 1:
         return None
-    return db.query(BackgroundJob).filter_by(dedupe_key=export_dedupe_key(project.id)).one()
+    return db.get(BackgroundJob, result.inserted_primary_key[0])
 
 
 class ExportScheduleError(RuntimeError):
@@ -422,9 +481,14 @@ class ExportWorker:
         by_id = {annotation.id: (annotation, submission, clip) for annotation, submission, clip in rows}
         if set(by_id) != set(ids):
             raise MediaCommandError("frozen SubmissionAnnotation no longer exists")
-        allowed = {a.id for a, _s, _c in asset_rows(db, job.project_id, payload.get("category_ids"), ids, source=source_scope)}
-        if allowed != set(ids):
+        allowed = dict(asset_query(db, job.project_id, payload.get("category_ids"), ids, source=source_scope)
+                       .outerjoin(ClipPublication, ClipPublication.clip_id == Clip.id)
+                       .with_entities(SubmissionAnnotation.id, ClipPublication.sequence).all())
+        if set(allowed) != set(ids):
             raise MediaCommandError("export source or final authority changed")
+        if 'export_snapshot' in payload and (job.export_summary != payload['export_snapshot'] or any(
+                allowed.get(ref['submission_annotation_id']) != ref.get('publication_sequence') for ref in refs)):
+            raise MediaCommandError('export publication changed')
         refs_by_id = {ref.get("submission_annotation_id"): ref for ref in refs}
         batch = cache.context_batch(db, rows)
         for annotation_id in ids:

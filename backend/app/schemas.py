@@ -722,10 +722,43 @@ class ClipCategoryCount(BaseModel):
 
 # ---------- 全项目分类导出（批次 6） ----------
 class ExportRequest(BaseModel):
-    """导出请求：可选 `category_ids` 限定类别（缺省导出全部审核通过片段）。"""
+    """指定 baseline_id 时仅支持单来源、全部类别增量。"""
 
+    purpose: str = Field(min_length=1, max_length=500)
+    baseline_id: StrictBusinessInt | None = Field(default=None, gt=0, le=2**63 - 1)
     category_ids: Optional[list[StrictBusinessInt]] = None
     source: Literal["manual", "heuristic", "all"] = "manual"
+
+    @field_validator("purpose", mode="before")
+    @classmethod
+    def trim_purpose(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class ExportBaselineRequest(BaseModel):
+    job_id: StrictBusinessInt = Field(gt=0, le=2**63 - 1)
+
+
+class ExportHistoryItem(BaseModel):
+    id: int
+    status: str
+    created_at: datetime
+    source: Literal["manual", "heuristic", "all"]
+    purpose: str | None
+    operator: str | None
+    category_ids: list[int]
+    clip_count: int
+    baseline_id: int | None
+    can_baseline: bool
+    downloadable: bool
+    all_categories: bool
+
+
+class ExportHistoryOut(BaseModel):
+    items: list[ExportHistoryItem]
+    total: int
+    official_baseline_id: int | None
+    increment_count: int | None
 
 
 class MissingClipOut(BaseModel):

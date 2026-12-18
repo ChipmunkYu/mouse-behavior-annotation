@@ -435,7 +435,9 @@ def test_terminal_dirty_jobs_do_not_protect_orphan_exports(tmp_path):
         db.commit()
         run_retention_cleanup(db, settings, now=now)
         assert db.get(BackgroundJob, rows[0].id).result_path == valid.name
-        assert db.get(BackgroundJob, rows[1].id) is None
+        history = db.get(BackgroundJob, rows[1].id)
+        assert (history.job_type, history.status, history.result_path) == ("export", "failed", None)
+        assert history.finished_at == now - timedelta(days=31)
         assert db.get(BackgroundJob, rows[2].id) is None
     assert valid.exists()
     assert not dirty_export.exists() and not dirty_non_export.exists()

@@ -575,6 +575,7 @@ def run_retention_cleanup(
             BackgroundJob.status.in_(TERMINAL_JOB_STATUSES),
             BackgroundJob.finished_at.is_not(None),
             BackgroundJob.finished_at < job_cutoff,
+            BackgroundJob.job_type != "export",
             BackgroundJob.result_path.is_(None),
         )
         .all()
