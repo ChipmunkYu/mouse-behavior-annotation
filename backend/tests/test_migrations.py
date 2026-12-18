@@ -73,7 +73,7 @@ def test_0022_upgrades_applied_0021_without_losing_rows_or_triggers(tmp_path, ol
         before = conn.execute(text("SELECT * FROM videos")).all()
     run_migrations(url)
     run_migrations(url)
-    assert current_revision(url) == "0022"
+    assert current_revision(url) == schema_head()
     with db_mod.engine.connect() as conn:
         assert conn.execute(text("SELECT * FROM videos")).all() == before
         assert conn.execute(text("SELECT id FROM videos WHERE id=:v"), {"v": vid}).scalar_one() == vid
@@ -84,6 +84,82 @@ def test_0022_upgrades_applied_0021_without_losing_rows_or_triggers(tmp_path, ol
         assert "'unusable'" in triggers["trg_submission_lifecycle"]
         assert conn.exec_driver_sql("PRAGMA quick_check").all() == [("ok",)]
         assert conn.exec_driver_sql("PRAGMA foreign_key_check").all() == []
+
+
+def test_0023_backfills_export_history_and_advances_publication_sequence(tmp_path):
+    from datetime import datetime
+
+    url = _settings(tmp_path, "export-0023.db").resolved_database_url
+    upgrade_to(url, "0022")
+    assert current_revision(url) == "0022"
+    db_mod.configure_engine(url)
+    assert "clip_publications" not in sa_inspect(db_mod.engine).get_table_names()
+    with db_mod.SessionLocal() as db:
+        uid, pid, vid = _make_full_project_with_video(db)
+        category = BehaviorCategory(project_id=pid, name="行走", group="运动",
+                                    mouse_count_min=1, mouse_count_max=1)
+        imp = DetectionImport(video_id=vid, revision=1, schema_version="1.0", active=True)
+        db.add_all([category, imp])
+        db.flush()
+        _lock_category_scheme_if_supported(db, pid, uid)
+        snapshot = models.DetectionSnapshot(
+            detection_import_id=imp.id, source_edit_version=0, raw_detection_count=0,
+            override_count=0, schema_version=1, fps=25, width=640, height=480,
+            frame_count=100, keypoint_names=[], skeleton_edges=[],
+        )
+        db.add(snapshot)
+        db.flush()
+        submission = models.Submission(
+            video_id=vid, detection_snapshot_id=snapshot.id, attempt_no=1,
+            source_annotation_version=1, source_media_revision=1, source_video_filename="v.mp4",
+            source_storage_key="videos/v.mp4", source_video_sha256="a" * 64,
+            status="approved", submitted_by=uid, submitted_at=datetime.utcnow(),
+        )
+        db.add(submission)
+        db.flush()
+        for clip_id in (30, 10):
+            fields = dict(start_time=0., end_time=1., start_frame=0, end_frame=25, confidence="certain")
+            ann = Annotation(video_id=vid, annotator_id=uid, category=category, **fields)
+            db.add(ann)
+            db.flush()
+            frozen = models.SubmissionAnnotation(
+                submission_id=submission.id, source_annotation_id=ann.id, source_annotation_key=ann.id,
+                source_material_revision=1, material_digest="a" * 64, category_id=category.id,
+                category_name=category.name, mouse_ids=[1], **fields,
+            )
+            db.add(frozen)
+            db.flush()
+            db.add(Clip(id=clip_id, project_id=pid, annotation_id=ann.id, source_revision=1,
+                        submission_annotation_id=frozen.id))
+        db.add(Clip(id=20, project_id=pid, annotation_id=ann.id, source_revision=2))
+        db.commit()
+    with db_mod.engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO background_jobs(project_id,job_type,status,progress,attempts,created_at,payload) "
+            "VALUES (?,?,'failed',0,1,CURRENT_TIMESTAMP,?)",
+            [(pid, 'export', '{}'), (pid, 'export', '{"source":"heuristic"}'), (pid, 'media', '{}')],
+        )
+    upgrade_to(url, "0023")
+    assert current_revision(url) == "0023"
+    with db_mod.engine.begin() as conn:
+        sql = conn.exec_driver_sql
+        assert sql("SELECT export_source, export_summary FROM background_jobs ORDER BY id").all() == [
+            ("manual", None), ("heuristic", None), (None, None),
+        ]
+        assert sql("SELECT * FROM export_baselines").all() == []
+        publications = "SELECT clip_id, sequence FROM clip_publications ORDER BY sequence"
+        assert sql(publications).all() == [(10, 1), (30, 2)]
+        sql("CREATE TEMP TABLE saved_clip AS SELECT * FROM clips WHERE id=30")
+        sql("DELETE FROM clips WHERE id=30")
+        assert sql(publications).all() == [(10, 1)]
+        sql("INSERT INTO clips SELECT * FROM saved_clip")
+        assert sql(publications).all() == [(10, 1), (30, 3)]
+        assert sql("PRAGMA foreign_key_check").all() == []
+    with pytest.raises(RuntimeError, match="Cannot discard permanent export baselines and publication order"):
+        downgrade_to(url, "0022")
+    assert current_revision(url) == "0023"
+    with db_mod.engine.connect() as conn:
+        assert conn.exec_driver_sql(publications).all() == [(10, 1), (30, 3)]
 
 
 def test_0021_backfill_round_trip_and_input_constraints(tmp_path):
@@ -1263,7 +1339,8 @@ def test_mixed_p1_and_p2_without_version_raises(tmp_path):
     """P1 表 + 0002 增量表 + 无有效版本行 → 状态不一致，安全报错而非盲 stamp。"""
     settings = _settings(tmp_path, "mixed.db")
     url = settings.resolved_database_url
-    run_migrations(url)  # 完整 head schema（P1 + P2 + 版本行）
+    upgrade_to(url, "0002")
+    assert current_revision(url) == "0002"
     db_mod.configure_engine(url)
     from sqlalchemy import text
 
@@ -1917,7 +1994,9 @@ def test_0005_downgrade_to_0004_then_upgrade(tmp_path):
     """0005 → 0004 降级：新列与新表移除、旧数据保留；再升级回 0005 恢复。"""
     settings = _settings(tmp_path, "down.db")
     url = settings.resolved_database_url
-    run_migrations(url)
+    # 0023 永久保留发布顺序，历史降级链从最后一个可逆版本开始。
+    upgrade_to(url, "0022")
+    assert current_revision(url) == "0022"
     db_mod.configure_engine(url)
 
     with db_mod.SessionLocal() as db:
@@ -1996,8 +2075,8 @@ def test_0007_upgrades_deployed_0006_and_preserves_detection_import(tmp_path):
             {"video_id": video_id, "created_by": user_id, "created_at": now},
         )
 
-    run_migrations(url)
-    assert current_revision(url) == schema_head()
+    upgrade_to(url, "0022")
+    assert current_revision(url) == "0022"
     columns = {c["name"] for c in sa_inspect(db_mod.engine).get_columns("detection_imports")}
     assert "source_relative" in columns
     with db_mod.SessionLocal() as db:
@@ -2298,8 +2377,8 @@ def test_0010_fresh_schema_and_0009_round_trip_backfills_runtime_digests(tmp_pat
             "detection_import_id, display_track_id, suppressed) VALUES (93, 92, 91, 9, 1)"
         ))
 
-    run_migrations(url)
-    assert current_revision(url) == schema_head()
+    upgrade_to(url, "0010")
+    assert current_revision(url) == "0010"
     with db_mod.SessionLocal() as db:
         snapshot = db.get(models.DetectionSnapshot, 93)
         assert all(len(getattr(snapshot, name)) == 64 for name in
@@ -2390,7 +2469,8 @@ def test_0011_raw_insert_trigger_round_trip(tmp_path):
     from app.migration import downgrade_to
     from sqlalchemy import create_engine, text
     url = _settings(tmp_path, "v0011_trigger.db").resolved_database_url
-    run_migrations(url)
+    upgrade_to(url, "0011")
+    assert current_revision(url) == "0011"
     engine = create_engine(url)
     def trigger_exists():
         with engine.connect() as conn:
@@ -2399,8 +2479,10 @@ def test_0011_raw_insert_trigger_round_trip(tmp_path):
             )).scalar_one() == 1
     assert trigger_exists()
     downgrade_to(url, "0010")
+    assert current_revision(url) == "0010"
     assert not trigger_exists()
     run_migrations(url)
+    assert current_revision(url) == schema_head()
     assert trigger_exists()
     engine.dispose()
 

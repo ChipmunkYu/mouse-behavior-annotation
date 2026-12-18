@@ -149,7 +149,7 @@ def test_heuristic_prewarm_and_hot_export_keep_fixed_media_and_event(media_ctx, 
         pytest.fail("hot heuristic export must not copy source or regenerate context")
     monkeypatch.setattr(export_jobs, "stage_submission_input", forbidden)
     monkeypatch.setattr(ctx.app.state.export_worker, "_write_tracks_range", forbidden)
-    result = ctx.client.post(f"/api/projects/{pid}/export", json={"source": "heuristic"}, headers=headers)
+    result = ctx.client.post(f"/api/projects/{pid}/export", json={"source": "heuristic", "purpose": "缓存回归"}, headers=headers)
     assert result.status_code == 201 and result.json()["status"] == "succeeded", result.text
     with zipfile.ZipFile(_archive(ctx, result.json())) as archive:
         docs = {name.rsplit("/", 1)[1]: archive.read(name) for name in archive.namelist()}
@@ -295,7 +295,7 @@ def test_distance_frozen_and_cache_not_retranscoded(media_ctx, monkeypatch):
         v = db.get(Video, video["id"])
         v.distance_calibration = {"cm_per_pixel": 0.5}
         db.commit()
-        job = export_jobs.enqueue_export_job(db, db.get(Project, project["id"]), None)
+        job = export_jobs.enqueue_export_job(db, db.get(Project, project["id"]), None, purpose="缓存回归")
         job_id = job.id
         v.distance_calibration = {"cm_per_pixel": 0.9}
         db.commit()
@@ -316,10 +316,13 @@ def test_legacy_context_extension_once(media_ctx):
     ctx = media_ctx
     headers, project, _, video, _ = _approved(ctx)
     with ctx.session_factory() as db:
-        job = export_jobs.enqueue_export_job(db, db.get(Project, project["id"]), None)
+        job = export_jobs.enqueue_export_job(db, db.get(Project, project["id"]), None, purpose="缓存回归")
         payload = json.loads(json.dumps(job.payload))
         payload.pop("preparation_version")
+        payload.pop("export_snapshot")
+        job.export_summary = None
         for ref in payload["refs"]:
+            ref.pop("publication_sequence")
             ref.pop("context"); ref.pop("distance_scale")
         job.payload = payload
         db.get(Video, video["id"]).distance_calibration = {"cm_per_pixel": .25}

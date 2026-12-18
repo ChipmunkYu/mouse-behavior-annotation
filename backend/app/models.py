@@ -7,6 +7,8 @@ from typing import Optional
 
 from sqlalchemy import (
     JSON,
+    DDL,
+    event,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -464,6 +466,55 @@ class Clip(Base):
     )
 
 
+class ClipPublication(Base):
+    """独立于可复用的 Clip.id；删除最高行也不会回退发布序号。"""
+    __tablename__ = "clip_publications"
+    __table_args__ = {"sqlite_autoincrement": True}
+    sequence: Mapped[int] = mapped_column(Integer, primary_key=True)
+    clip_id: Mapped[int] = mapped_column(ForeignKey("clips.id", ondelete="CASCADE"), unique=True)
+
+
+event.listen(ClipPublication.__table__, "after_create", DDL("""
+    CREATE TRIGGER publish_clip AFTER INSERT ON clips
+    WHEN NEW.submission_annotation_id IS NOT NULL
+    BEGIN INSERT INTO clip_publications(clip_id) VALUES (NEW.id); END
+""").execute_if(dialect="sqlite"))
+
+# 视频硬删除事务会临时关闭外键，不能只依赖 ON DELETE CASCADE。
+event.listen(ClipPublication.__table__, "after_create", DDL("""
+    CREATE TRIGGER remove_clip_publication AFTER DELETE ON clips
+    BEGIN DELETE FROM clip_publications WHERE clip_id=OLD.id; END
+""").execute_if(dialect="sqlite"))
+
+
+class ExportBaseline(Base):
+    __tablename__ = "export_baselines"
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("background_jobs.id", ondelete="CASCADE"))
+
+
+event.listen(ExportBaseline.__table__, "after_create", DDL("""
+    CREATE TRIGGER legacy_export_source AFTER INSERT ON background_jobs
+    WHEN NEW.job_type='export' AND NEW.export_source IS NULL
+    BEGIN
+        UPDATE background_jobs SET export_source=coalesce(json_extract(NEW.payload, '$.source'), 'manual')
+        WHERE id=NEW.id;
+    END
+""").execute_if(dialect="sqlite"))
+
+# 历史列表只读小摘要；任何 payload 替换（含旧 worker 补齐）均不能继承可信边界。
+event.listen(ExportBaseline.__table__, "after_create", DDL("""
+    CREATE TRIGGER invalidate_export_summary AFTER UPDATE OF payload ON background_jobs
+    WHEN NEW.job_type='export' AND OLD.payload IS NOT NEW.payload
+    BEGIN
+        UPDATE background_jobs SET export_summary=NULL,
+            export_source=coalesce(json_extract(NEW.payload, '$.source'), 'manual') WHERE id=NEW.id;
+        DELETE FROM export_baselines WHERE job_id=NEW.id;
+    END
+""").execute_if(dialect="sqlite"))
+
+
 class BackgroundJob(Base):
     """后台任务（clip 生成 / export / cleanup 共用）。"""
 
@@ -480,6 +531,7 @@ class BackgroundJob(Base):
         ),
         Index("ix_background_jobs_status", "status"),
         Index("ix_background_jobs_type_status", "job_type", "status"),
+        Index("ix_export_history", "project_id", "job_type", "export_source", "id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -492,6 +544,8 @@ class BackgroundJob(Base):
     status: Mapped[str] = mapped_column(String(32), default="queued", nullable=False)
     progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     payload: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    export_source: Mapped[Optional[str]] = mapped_column(String(16))
+    export_summary: Mapped[Optional[dict]] = mapped_column(JSON)
     result_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # 幂等去重键（批次 4）：同视频+修订只允许一行任务，唯一索引兜底并发重复入队；

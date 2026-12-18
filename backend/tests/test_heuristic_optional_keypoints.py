@@ -54,7 +54,7 @@ def test_partial_pose_is_preserved_and_masked_slots_export(media_ctx):
     save(ctx, base, headers, categories[0])
     submit(ctx, base, headers)
     approve(ctx, base, headers)
-    response = ctx.client.post(f"/api/projects/{pid}/export", json={"source": "heuristic"}, headers=headers)
+    response = ctx.client.post(f"/api/projects/{pid}/export", json={"source": "heuristic", "purpose": "关键点回归"}, headers=headers)
     assert response.status_code == 201, response.text
     response = ctx.client.get(f"/api/projects/{pid}/export/download?source=heuristic", headers=headers)
     assert response.status_code == 200, response.text

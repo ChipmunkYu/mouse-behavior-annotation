@@ -313,6 +313,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{project_id}/export/baseline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Baseline */
+        put: operations["set_baseline_api_projects__project_id__export_baseline_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{project_id}/export/download": {
         parameters: {
             query?: never;
@@ -325,6 +342,40 @@ export interface paths {
          * @description 下载项目最近成功且未过期的安全导出文件。
          */
         get: operations["download_export_api_projects__project_id__export_download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/export/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export History */
+        get: operations["export_history_api_projects__project_id__export_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/export/history/{job_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download History */
+        get: operations["download_history_api_projects__project_id__export_history__job_id__download_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2063,6 +2114,55 @@ export interface components {
             point_a: components["schemas"]["DistanceCalibrationPoint"];
             point_b: components["schemas"]["DistanceCalibrationPoint"];
         };
+        /** ExportBaselineRequest */
+        ExportBaselineRequest: {
+            /** Job Id */
+            job_id: number;
+        };
+        /** ExportHistoryItem */
+        ExportHistoryItem: {
+            /** All Categories */
+            all_categories: boolean;
+            /** Baseline Id */
+            baseline_id: number | null;
+            /** Can Baseline */
+            can_baseline: boolean;
+            /** Category Ids */
+            category_ids: number[];
+            /** Clip Count */
+            clip_count: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Downloadable */
+            downloadable: boolean;
+            /** Id */
+            id: number;
+            /** Operator */
+            operator: string | null;
+            /** Purpose */
+            purpose: string | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "manual" | "heuristic" | "all";
+            /** Status */
+            status: string;
+        };
+        /** ExportHistoryOut */
+        ExportHistoryOut: {
+            /** Increment Count */
+            increment_count: number | null;
+            /** Items */
+            items: components["schemas"]["ExportHistoryItem"][];
+            /** Official Baseline Id */
+            official_baseline_id: number | null;
+            /** Total */
+            total: number;
+        };
         /** ExportPreparationOut */
         ExportPreparationOut: {
             /**
@@ -2094,11 +2194,15 @@ export interface components {
         };
         /**
          * ExportRequest
-         * @description 导出请求：可选 `category_ids` 限定类别（缺省导出全部审核通过片段）。
+         * @description 指定 baseline_id 时仅支持单来源、全部类别增量。
          */
         ExportRequest: {
+            /** Baseline Id */
+            baseline_id?: number | null;
             /** Category Ids */
             category_ids?: number[] | null;
+            /** Purpose */
+            purpose: string;
             /**
              * Source
              * @default manual
@@ -3673,6 +3777,41 @@ export interface operations {
             };
         };
     };
+    set_baseline_api_projects__project_id__export_baseline_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportBaselineRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportBaselineRequest"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     download_export_api_projects__project_id__export_download_get: {
         parameters: {
             query?: {
@@ -3681,6 +3820,74 @@ export interface operations {
             header?: never;
             path: {
                 project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_history_api_projects__project_id__export_history_get: {
+        parameters: {
+            query?: {
+                source?: "manual" | "heuristic" | "all";
+                offset?: number;
+                limit?: number;
+                baseline_id?: number | null;
+            };
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportHistoryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_history_api_projects__project_id__export_history__job_id__download_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+                job_id: number;
             };
             cookie?: never;
         };

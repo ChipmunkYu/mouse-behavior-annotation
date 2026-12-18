@@ -115,7 +115,9 @@ export type SuppressionResult = Schemas["IdentityEditResultOut"];
 export type DetectionSuppression = Schemas["DetectionSuppressionSummaryOut"];
 export type CorrectedTracksExport = Schemas["CorrectedTracksExportOut"];
 
-export type ExportRequestInput = Omit<Schemas["ExportRequest"], "source"> & { source?: SourceScope };
+export type ExportRequestInput = Omit<Schemas["ExportRequest"], "source"> & {
+  source?: SourceScope; purpose: string; baseline_id?: number;
+};
 export type MissingClip = Schemas["MissingClipOut"];
 export type ExportStatus = Schemas["ExportStatusOut"] & { source?: SourceScope; category_ids?: number[] | null };
 export const EXPORT_RETENTION_DAYS = 7;

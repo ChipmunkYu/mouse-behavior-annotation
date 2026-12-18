@@ -16,6 +16,7 @@ from app.models import (
     DraftIdentityEdit, FeedbackMark, IdentityEdit, ProjectMembership, RawDetection, Review,
     Submission, SubmissionAnnotation, SuppressionDetection, User, Video, VideoImportBatch,
 )
+from app.related_video_jobs import detached_export_key
 from app.video_delete_db import (
     VideoDeleteConflictError, VideoDeleteForbiddenError, VideoDeleteIntegrityError,
     delete_frozen_video, freeze_video_delete,
@@ -502,7 +503,7 @@ def test_legacy_media_result_fails_closed_without_exactly_one_root(
             _freeze(db, settings, project_id, video_id, actor_id)
 
 
-def test_terminal_contract_export_with_multiple_videos_deletes_whole_job_only(ctx, tmp_path):
+def test_terminal_contract_export_with_multiple_videos_detaches_only_related_job(ctx, tmp_path):
     project_id, video_id, actor_id, category_id = _base(ctx)
     settings = _settings(tmp_path)
     with ctx.session_factory() as db:
@@ -531,8 +532,14 @@ def test_terminal_contract_export_with_multiple_videos_deletes_whole_job_only(ct
             (item.root_kind, item.relative_key) for item in frozen.paths
         }
         _final(db, ctx.session_factory, frozen, settings)
-        assert db.get(BackgroundJob, target_job_id) is None
-        assert db.get(BackgroundJob, unrelated_job_id) is not None
+        history = db.get(BackgroundJob, target_job_id)
+        assert history.status == "succeeded"
+        assert history.payload == _export_payload(project_id, pairs)
+        assert history.result_path is None
+        assert history.dedupe_key == detached_export_key(project_id, target_job_id)
+        unrelated = db.get(BackgroundJob, unrelated_job_id)
+        assert unrelated.result_path == "other.zip"
+        assert unrelated.dedupe_key is None
         assert db.get(Video, other_video_id) is not None
 
 
@@ -595,7 +602,36 @@ def test_failed_terminal_jobs_quarantine_all_provable_staging_and_temp_artifacts
             staging, legacy_staging, export_temp, source_staging, clip_temp, thumb_temp,
         ))
         assert db.get(BackgroundJob, media_job_id) is None
-        assert db.get(BackgroundJob, export_job_id) is None
+        history = db.get(BackgroundJob, export_job_id)
+        assert history.status == "failed"
+        assert history.payload == _export_payload(project_id, ((submission_id, frozen_annotation_id),))
+        assert history.result_path is None
+        assert history.dedupe_key == detached_export_key(project_id, export_job_id)
+
+
+def test_reused_submission_ids_skip_only_explicitly_detached_export(ctx, tmp_path):
+    project_id, video_id, actor_id, category_id = _base(ctx)
+    settings = _settings(tmp_path)
+    with ctx.session_factory() as db:
+        _, annotation_id = _full_graph(db, project_id, video_id, actor_id, category_id)
+        submission_id = db.query(Submission).filter_by(video_id=video_id).one().id
+        payload = _export_payload(project_id, ((submission_id, annotation_id),))
+        old = BackgroundJob(project_id=project_id, job_type="export", status="failed", payload=payload)
+        db.add(old); db.commit()
+        old_id = old.id
+        frozen = _freeze(db, settings, project_id, video_id, actor_id)
+        _final(db, ctx.session_factory, frozen, settings)
+
+    with ctx.session_factory() as db:
+        replacement = _other_graph(db, project_id, actor_id, category_id)
+        assert replacement["submission"].id == submission_id
+        assert replacement["submission_annotation"].id == annotation_id
+        current = BackgroundJob(project_id=project_id, job_type="export", status="failed", payload=payload)
+        db.add(current); db.commit()
+        assert db.get(BackgroundJob, old_id).dedupe_key == detached_export_key(project_id, old_id)
+        frozen = _freeze(db, settings, project_id, replacement["video"].id, actor_id)
+        assert old_id not in frozen.terminal_job_ids
+        assert current.id in frozen.terminal_job_ids
 
 
 def test_suspicious_or_wrong_type_terminal_artifact_fails_closed(ctx, tmp_path):
@@ -951,7 +987,8 @@ def test_rollback_failure_invalidates_connection_and_preserves_original_error(
         connected.append(connection)
 
     event.listen(engine, "invalidate", record_invalidation)
-    event.listen(engine, "connect", record_connection)
+    # 池中已有空闲连接时，下一次借出不一定新建连接。
+    event.listen(engine, "checkout", record_connection)
 
     def fail_rollback(_db):
         raise SQLAlchemyError("injected rollback failure")
@@ -972,7 +1009,7 @@ def test_rollback_failure_invalidates_connection_and_preserves_original_error(
             assert db.execute(text("PRAGMA foreign_keys")).scalar_one() == 1
         assert connected[-1] is not invalidated[-1]
     finally:
-        event.remove(engine, "connect", record_connection)
+        event.remove(engine, "checkout", record_connection)
         event.remove(engine, "invalidate", record_invalidation)
 
 

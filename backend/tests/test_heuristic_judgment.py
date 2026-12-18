@@ -152,12 +152,20 @@ def test_api_loop_atomic_snapshot_export_and_final_locks(media_ctx, monkeypatch)
         path = ctx.app.state.settings.clips_dir / clip.clip_path
         assert path.read_bytes() == files()["video"]
     # default is manual, even though heuristic assets are available
-    assert ctx.client.post(f"/api/projects/{pid}/export", json={}, headers=headers).status_code == 400
+    assert ctx.client.post(f"/api/projects/{pid}/export", json={"purpose": "来源隔离"}, headers=headers).status_code == 400
     assert ctx.client.get(f"/api/projects/{pid}/export/status", headers=headers).json()["exportable_count"] == 0
-    r = ctx.client.post(f"/api/projects/{pid}/export", json={"source": "heuristic"}, headers=headers)
+    r = ctx.client.post(f"/api/projects/{pid}/export", json={"source": "heuristic", "purpose": "启发式回归"}, headers=headers)
     assert r.status_code == 201, r.text
     status = ctx.client.get(f"/api/projects/{pid}/export/status?source=heuristic", headers=headers).json()
     assert status["latest_job"]["status"] == "succeeded", status
+    export_url = f"/api/projects/{pid}/export"
+    job_id = r.json()["id"]
+    assert ctx.client.put(export_url + "/baseline", json={"job_id": job_id}, headers=headers).status_code == 200
+    history = ctx.client.get(export_url + "/history?source=heuristic", headers=headers).json()
+    assert history["official_baseline_id"] == job_id and history["increment_count"] == 0
+    assert history["items"][0]["source"] == "heuristic"
+    manual = ctx.client.get(export_url + "/history?source=manual", headers=headers).json()
+    assert manual["official_baseline_id"] is None and manual["total"] == 0
     result = ctx.client.get(f"/api/projects/{pid}/export/download?source=heuristic", headers=headers)
     assert result.status_code == 200, result.text
     with zipfile.ZipFile(io.BytesIO(result.content)) as archive:
@@ -234,7 +242,7 @@ def test_submitted_heuristic_review_finalizes_unusable_with_audit_and_locks(medi
     assert final["workflow_status"] == final["judgment_status"] == "unusable"
     assert ctx.client.get(f"/api/projects/{pid}/clips?source=heuristic", headers=headers).json()["total"] == 0
     assert ctx.client.get(f"/api/projects/{pid}/export/status?source=heuristic", headers=headers).json()["exportable_count"] == 0
-    assert ctx.client.post(f"/api/projects/{pid}/export", json={"source": "heuristic"}, headers=headers).status_code == 400
+    assert ctx.client.post(f"/api/projects/{pid}/export", json={"source": "heuristic", "purpose": "启发式回归"}, headers=headers).status_code == 400
     assert not ctx.client.get(base + "/review-state", headers=headers).json()["can_reopen"]
     terminal_attacks(ctx, headers, pid, vid, sid, snapshot_id)
 
@@ -410,7 +418,7 @@ def test_real_mp4_copy_twice(media_ctx, tmp_path):
     save(ctx, base, headers, cats[0])
     submit(ctx, base, headers)
     approve(ctx, base, headers)
-    r = ctx.client.post(f"/api/projects/{pid}/export", json={"source": "heuristic"}, headers=headers)
+    r = ctx.client.post(f"/api/projects/{pid}/export", json={"source": "heuristic", "purpose": "启发式回归"}, headers=headers)
     assert r.status_code == 201, r.text
     r = ctx.client.get(f"/api/projects/{pid}/export/download?source=heuristic", headers=headers)
     assert r.status_code == 200, r.text
@@ -487,7 +495,7 @@ def test_merge_roles_confirmation_undo_and_frozen_export(media_ctx):
     assert r.status_code == 200, r.text
     submit(ctx, base, headers)
     approve(ctx, base, headers)
-    r = ctx.client.post(f"/api/projects/{pid}/export", json={"source": "heuristic"}, headers=headers)
+    r = ctx.client.post(f"/api/projects/{pid}/export", json={"source": "heuristic", "purpose": "启发式回归"}, headers=headers)
     assert r.status_code == 201, r.text
     r = ctx.client.get(f"/api/projects/{pid}/export/download?source=heuristic", headers=headers)
     assert r.status_code == 200, r.text
@@ -539,7 +547,8 @@ def test_source_filters_and_export_scopes_do_not_leak(media_ctx):
         assert ctx.client.get(f"/api/projects/{pid}/clips?source={source}&video_id={manual}", headers=headers).json()["total"] == 0
         assert ctx.client.get(f"/api/projects/{pid}/clips?source={source}&search=no-match", headers=headers).json()["total"] == 0
     for source in ("heuristic", "all"):
-        r = ctx.client.post(f"/api/projects/{pid}/export", json={"source": source, "category_ids": [cats[0]["id"]]}, headers=headers)
+        r = ctx.client.post(f"/api/projects/{pid}/export", headers=headers,
+                            json={"purpose": "来源隔离", "source": source, "category_ids": [cats[0]["id"]]})
         assert r.status_code == 201, r.text
         status = ctx.client.get(f"/api/projects/{pid}/export/status?source={source}", headers=headers).json()
         assert status["source"] == source and status["category_ids"] == [cats[0]["id"]]

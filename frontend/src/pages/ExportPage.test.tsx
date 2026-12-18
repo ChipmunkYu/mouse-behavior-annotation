@@ -6,6 +6,7 @@ import type { ExportJob, ExportPreparation, PreparedExportStatus } from "../api"
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const api = vi.hoisted(() => ({
+  getExportHistory: vi.fn(), setExportBaseline: vi.fn(), HISTORY_LIMIT: 20,
   getExportStatus: vi.fn(), createExport: vi.fn(), fetchExportDownload: vi.fn(),
   listCategories: vi.fn(), listClipCategories: vi.fn(), listProjects: vi.fn(),
 }));
@@ -42,9 +43,25 @@ async function tick() {
 function exportButton() {
   return Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "开始导出 ZIP")!;
 }
+async function fillPurpose(value = " 训练 ") {
+  const field = container.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function click(text: string) {
+  await act(async () => { Array.from(container.querySelectorAll("button")).find(b => b.textContent === text)!.click(); });
+}
+const historyPage = {
+  total: 21, official_baseline_id: 8, increment_count: 3,
+  items: [{ ...job({ status: "succeeded" }), source: "manual", purpose: null, operator: null, category_ids: [],
+    all_categories: true, can_baseline: true, downloadable: true, clip_count: 2, baseline_id: null }],
+};
 beforeEach(() => {
   vi.useFakeTimers();
   vi.resetAllMocks();
+  api.getExportHistory.mockResolvedValue(historyPage);
   api.listProjects.mockResolvedValue([{ id: 2, name: "测试项目", role: "owner" }]);
   api.listCategories.mockResolvedValue([]);
   api.listClipCategories.mockResolvedValue([]);
@@ -55,7 +72,61 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => { root.unmount(); });
   container.remove();
+  vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+describe("导出历史与增量", () => {
+  it("用途去空白后限 1–500 字，正式增量传空类别", async () => {
+    await render();
+    await fillPurpose(" \n ");
+    expect(exportButton().disabled).toBe(true);
+    await fillPurpose("字".repeat(501));
+    expect(exportButton().disabled).toBe(true);
+    await fillPurpose();
+    await click("增量导出");
+    expect(container.textContent).toContain("新增 3 个片段");
+    api.createExport.mockResolvedValue(job());
+    await click("开始导出 ZIP");
+    expect(api.createExport).toHaveBeenCalledWith(2, { source: "manual", category_ids: [], baseline_id: 8, purpose: "训练" });
+    expect(api.setExportBaseline).not.toHaveBeenCalled();
+  });
+
+  it("历史预览不可沿用正式计数，刷新后按指定任务提交", async () => {
+    await render();
+    await fillPurpose();
+    api.getExportHistory.mockResolvedValueOnce({ ...historyPage, increment_count: 0 });
+    await click("以此为基线预览");
+    expect(api.getExportHistory).toHaveBeenLastCalledWith(2, "manual", 0, 42);
+    expect(exportButton().disabled).toBe(true);
+    await click("刷新");
+    expect(api.getExportHistory).toHaveBeenLastCalledWith(2, "manual", 0, 42);
+    api.createExport.mockResolvedValue(job());
+    await click("开始导出 ZIP");
+    expect(api.createExport).toHaveBeenCalledWith(2, expect.objectContaining({ baseline_id: 42 }));
+  });
+
+  it("手动确认后更新，翻页后切来源重置", async () => {
+    await render();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await click("设为正式基线");
+    expect(api.setExportBaseline).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    await click("设为正式基线");
+    expect(api.setExportBaseline).toHaveBeenCalledWith(2, 42);
+    await click("以此为基线预览");
+    await click("下一页");
+    expect(api.getExportHistory).toHaveBeenLastCalledWith(2, "manual", 20, 42);
+    api.getExportStatus.mockResolvedValue({ ...base, source: "all" });
+    await act(async () => {
+      const select = container.querySelector("select")!;
+      select.value = "all";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(api.getExportHistory).toHaveBeenLastCalledWith(2, "all", 0, undefined);
+    expect(container.textContent).not.toContain("以此为基线预览");
+    expect(container.textContent).not.toContain("设为正式基线");
+  });
 });
 
 describe("当前驻留素材与旧 API 兼容", () => {
@@ -70,6 +141,7 @@ describe("当前驻留素材与旧 API 兼容", () => {
     expect(container.textContent).toContain("缓存可能被回收");
     expect(container.textContent).toContain("不等同于视频片段数");
     expect(container.querySelector('[aria-label="导出就绪进度"]')).toBeNull();
+    await fillPurpose();
     expect(exportButton().disabled).toBe(false);
   });
 
@@ -93,6 +165,7 @@ describe("当前驻留素材与旧 API 兼容", () => {
     expect(container.textContent).toContain("素材将在导出时准备");
     expect(container.textContent).not.toContain("部分素材已就绪");
     expect(container.textContent).toContain("0 / 8");
+    await fillPurpose();
     expect(exportButton().disabled).toBe(false);
     const calls = api.getExportStatus.mock.calls.length;
     await tick();
@@ -101,12 +174,13 @@ describe("当前驻留素材与旧 API 兼容", () => {
     api.createExport.mockResolvedValue(job({ status: "queued" }));
     api.getExportStatus.mockResolvedValue({ ...status, latest_job: job() });
     await act(async () => { exportButton().click(); });
-    expect(api.createExport).toHaveBeenCalledWith(2, { source: "manual", category_ids: undefined });
+    expect(api.createExport).toHaveBeenCalledWith(2, { source: "manual", category_ids: [], purpose: "训练" });
   });
 
   it("旧响应不假称已预热，不启动空闲轮询，仍可导出", async () => {
     await render();
     expect(container.textContent).toContain("当前服务未提供素材准备状态");
+    await fillPurpose();
     expect(exportButton().disabled).toBe(false);
     await tick();
     expect(api.getExportStatus).toHaveBeenCalledTimes(1);
@@ -115,10 +189,11 @@ describe("当前驻留素材与旧 API 兼容", () => {
   it("预热期间点击确实创建导出任务，保留来源与类别语义", async () => {
     const status = { ...base, preparation: preparation("preparing") };
     await render(status);
+    await fillPurpose();
     api.createExport.mockResolvedValue(job({ status: "queued" }));
     api.getExportStatus.mockResolvedValue({ ...status, latest_job: job() });
     await act(async () => { exportButton().click(); });
-    expect(api.createExport).toHaveBeenCalledWith(2, { source: "manual", category_ids: undefined });
+    expect(api.createExport).toHaveBeenCalledWith(2, { source: "manual", category_ids: [], purpose: "训练" });
     expect(container.textContent).toContain("导出任务已发起");
   });
 

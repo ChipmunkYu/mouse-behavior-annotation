@@ -19,6 +19,10 @@ ACTIVE_STATUSES = frozenset({"queued", "running"})
 TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 
 
+def detached_export_key(project_id: int, job_id: int) -> str:
+    return f"export:project:{project_id}:history:{job_id}:detached"
+
+
 @dataclass(frozen=True, slots=True)
 class RelatedJobRef:
     """Stable, payload-free reference returned to deletion code."""
@@ -288,6 +292,11 @@ def identify_related_video_jobs(
 
     groups: dict[str, list[RelatedJobRef]] = {"active": [], "terminal": [], "unknown": []}
     for job in db.query(BackgroundJob).order_by(BackgroundJob.id).all():
+        # 无路径也可能有暂存文件；仅已完成删除解绑的历史可忽略旧 ID。
+        if (job.job_type == "export" and job.status in TERMINAL_STATUSES
+                and job.result_path is None and job.project_id is not None
+                and job.dedupe_key == detached_export_key(job.project_id, job.id)):
+            continue
         payload = job.payload
         possible = _possibly_related(payload, video_id, frozen_submissions,
                                      frozen_submission_annotations)
