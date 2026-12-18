@@ -3778,6 +3778,18 @@
             ],
             "title": "Category Id"
           },
+          "end_frame": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Frame"
+          },
           "expected_annotation_revision": {
             "exclusiveMinimum": 0.0,
             "title": "Expected Annotation Revision",
@@ -3847,6 +3859,18 @@
               }
             ],
             "title": "Participant Roles"
+          },
+          "start_frame": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Frame"
           }
         },
         "required": [
@@ -3911,6 +3935,10 @@
             "title": "Category Id",
             "type": "integer"
           },
+          "end_frame": {
+            "title": "End Frame",
+            "type": "integer"
+          },
           "mouse_ids": {
             "items": {
               "type": "integer"
@@ -3927,9 +3955,15 @@
             },
             "title": "Participant Roles",
             "type": "object"
+          },
+          "start_frame": {
+            "title": "Start Frame",
+            "type": "integer"
           }
         },
         "required": [
+          "start_frame",
+          "end_frame",
           "annotation_id",
           "category_id",
           "mouse_ids",
@@ -3984,6 +4018,10 @@
             ],
             "title": "Confidence"
           },
+          "frame_count": {
+            "title": "Frame Count",
+            "type": "integer"
+          },
           "frame_range": {
             "$ref": "#/components/schemas/JudgmentFrameRangeOut"
           },
@@ -4029,6 +4067,7 @@
           }
         },
         "required": [
+          "frame_count",
           "frame_range",
           "time_range"
         ],

@@ -289,9 +289,13 @@ def verify_heuristic_media(processor, video, submission, annotation, input_path)
     snapshot = submission.detection_snapshot
     if (video.workflow_status != "approved" or video.judgment_status != "usable" or submission.status != "approved"
             or annotation.submission_id != submission.id
-            or {"start": annotation.start_frame, "end": annotation.end_frame} != evidence["event_frame_range"]
+            or not 0 <= annotation.start_frame < annotation.end_frame < snapshot.frame_count
+            or not math.isclose(annotation.start_time, annotation.start_frame / snapshot.fps)
+            or not math.isclose(annotation.end_time, (annotation.end_frame + 1) / snapshot.fps)
+            or (video.project_id != 2 and
+                {"start": annotation.start_frame, "end": annotation.end_frame} != evidence["event_frame_range"])
             or annotation.crop_region is not None or submission.source_video_sha256 != evidence["sha256"]["video"]):
-        raise MediaCommandError("heuristic media is not a final fixed-boundary asset")
+        raise MediaCommandError("heuristic media is not a final approved asset")
     from .file_identity import hash_file_handle
     digest, _identity = hash_file_handle(input_path)
     if digest != evidence["sha256"]["video"]:

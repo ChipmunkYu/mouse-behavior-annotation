@@ -236,7 +236,8 @@ def prepare_input(batch, settings, processor):
 
 def selection(db, video):
     ann = db.query(Annotation).filter_by(video_id=video.id).one_or_none()
-    return (dict(annotation_id=ann.id, category_id=ann.category_id, mouse_ids=list(ann.mouse_ids or []),
+    return (dict(annotation_id=ann.id, start_frame=ann.start_frame, end_frame=ann.end_frame,
+                 category_id=ann.category_id, mouse_ids=list(ann.mouse_ids or []),
                  participant_roles=dict(ann.participant_roles or {})) if ann else None)
 
 
@@ -259,6 +260,7 @@ def judgment_out(db, video):
             {key: item[key] for key in ("role_key", "role_name", "track_ids") if key in item}
             for item in suggestion["participants"] if isinstance(item, dict)
         ]
+    public["frame_count"] = evidence["media"]["frame_count"]
     public["frame_range"] = evidence["event_frame_range"]
     s, e = public["frame_range"]["start"], public["frame_range"]["end"]
     public["time_range"] = dict(start=s / video.fps, end=(e + 1) / video.fps)
@@ -329,6 +331,12 @@ def apply_selection(db, video, imp, payload, membership, settings):
                          start_time=boundary["start"] / imp.fps, end_time=(boundary["end"] + 1) / imp.fps,
                          confidence="certain", crop_region=None)
         db.add(ann)
+    if getattr(payload, "start_frame", None) is not None:
+        start, end = payload.start_frame, payload.end_frame
+        if video.project_id != 2 or not 0 <= start < end < video.heuristic_input["media"]["frame_count"]:
+            raise HTTPException(422, detail="Expected at least two frames inside a Project 2 clip")
+        ann.start_frame, ann.end_frame = start, end
+        ann.start_time, ann.end_time = start / imp.fps, (end + 1) / imp.fps
     ann.category_id, ann.mouse_ids, ann.participant_roles = category.id, ids, roles
     ann.detection_import_revision, ann.identity_revision = imp.revision, imp.edit_version
     ann.mouse_id_status, ann.participant_status = "valid", "valid"

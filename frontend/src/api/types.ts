@@ -151,6 +151,7 @@ export interface Judgment {
   detection_import_revision: number;
   identity_revision: number;
   input: {
+    frame_count: number;
     behavior?: string | null;
     canonical_behavior?: string | null;
     mouse_ids?: number[];
@@ -161,13 +162,14 @@ export interface Judgment {
     frame_range: { start: number; end: number };
     time_range: { start: number; end: number };
   };
-  selection: JudgmentSelection | null;
+  selection: Schemas["JudgmentSelectionOut"] | null;
   submission_id: number | null;
   decision_revision: number;
 }
+type NoInterval = { start_frame?: never; end_frame?: never };
 export type JudgmentInput = JudgmentVersions & (
-  | ({ judgment_status: "usable" } & JudgmentSelectionInput)
-  | { judgment_status: "unusable" }
+  | ({ judgment_status: "usable" } & JudgmentSelectionInput & (NoInterval | { start_frame: number; end_frame: number }))
+  | ({ judgment_status: "unusable" } & NoInterval)
 );
 export const DEFAULT_PAGE_SIZE = 20;
 

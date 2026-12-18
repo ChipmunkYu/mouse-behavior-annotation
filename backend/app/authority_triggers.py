@@ -40,6 +40,34 @@ TRIGGERS.update({
 })
 
 
+FIXED_INTERVAL = {name: TRIGGERS[name] for name in (
+    'trg_heuristic_annotation_insert', 'trg_heuristic_annotation_update',
+)}
+INVALID_EVENT = """(
+    typeof(NEW.start_frame) != 'integer' OR typeof(NEW.end_frame) != 'integer'
+    OR NEW.start_frame < 0 OR NEW.start_frame >= NEW.end_frame
+    OR NEW.end_frame >= coalesce(json_extract(v.heuristic_input,'$.media.frame_count'),0)
+    OR abs(NEW.start_time - NEW.start_frame * 1.0 / v.fps) > 0.000001
+    OR abs(NEW.end_time - (NEW.end_frame + 1) * 1.0 / v.fps) > 0.000001
+)"""
+TRIGGERS.update({
+    'trg_heuristic_annotation_insert': f"""BEFORE INSERT ON annotations WHEN EXISTS(
+        SELECT 1 FROM videos v WHERE v.id=NEW.video_id AND v.source='heuristic' AND (
+        v.workflow_status IN ('approved','unusable') OR EXISTS(SELECT 1 FROM annotations a WHERE a.video_id=v.id)
+        OR (v.project_id != 2 AND (NEW.start_frame IS NOT json_extract(v.heuristic_input,'$.event_frame_range.start')
+            OR NEW.end_frame IS NOT json_extract(v.heuristic_input,'$.event_frame_range.end')))
+        OR (v.project_id = 2 AND {INVALID_EVENT}) OR NEW.crop_region NOT IN ('null') AND NEW.crop_region IS NOT NULL))
+        BEGIN SELECT RAISE(ABORT,'heuristic invalid annotation'); END""",
+    'trg_heuristic_annotation_update': f"""BEFORE UPDATE ON annotations WHEN EXISTS(
+        SELECT 1 FROM videos v WHERE v.id=OLD.video_id AND v.source='heuristic' AND (
+        v.workflow_status IN ('approved','unusable') OR NEW.video_id IS NOT OLD.video_id
+        OR (v.project_id != 2 AND (NEW.start_frame IS NOT OLD.start_frame OR NEW.end_frame IS NOT OLD.end_frame
+            OR NEW.start_time IS NOT OLD.start_time OR NEW.end_time IS NOT OLD.end_time))
+        OR (v.project_id = 2 AND {INVALID_EVENT}) OR NEW.crop_region IS NOT OLD.crop_region))
+        BEGIN SELECT RAISE(ABORT,'heuristic invalid annotation'); END""",
+})
+
+
 def install_sqlite_authority_triggers(connection):
     # Older Alembic revisions import this current module while walking to head.
     # Triggers introduced by a later revision are therefore skipped until their
@@ -72,7 +100,13 @@ def install_sqlite_authority_triggers(connection):
     audit_triggers = {"trg_scheme_audit_update", "trg_scheme_audit_delete"}
     behavior_decision_triggers = {"trg_behavior_decision_update", "trg_behavior_decision_delete"}
     behavior_reopen_triggers = {"trg_behavior_reopen_update", "trg_behavior_reopen_delete"}
+    # 0021、0022 重建表时也调用此函数；无版本表的 create_all 使用最新版。
+    legacy = 'alembic_version' in tables and connection.exec_driver_sql(
+        'SELECT version_num FROM alembic_version'
+    ).scalar() in ('0020', '0021', '0022', '0023')
     for name, body in TRIGGERS.items():
+        if legacy:
+            body = FIXED_INTERVAL.get(name, body)
         if name.startswith("trg_heuristic_") and "source" not in {
             row[1] for row in connection.exec_driver_sql("PRAGMA table_info(videos)")
         }:

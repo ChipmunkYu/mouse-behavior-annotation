@@ -242,9 +242,10 @@ def _classify_prewarm(payload, video_id, submission_ids, annotation_ids):
     valid = (_integer(payload.get("video_id")) and _hex_digest(payload.get("key"))
              and _integer(payload.get("submission_annotation_id"))
              and isinstance(context, Mapping)
-             and _integer(context.get("version")) and context["version"] in {1, 2}
+             and _integer(context.get("version")) and context["version"] in {1, 2, 3}
              and _integer(context.get("submission_id"))
              and isinstance(context.get("annotation"), Mapping)
+             and _integer(context["annotation"].get("id"))
              and context["annotation"].get("id") == payload.get("submission_annotation_id"))
     if related:
         valid = (valid and context["submission_id"] in submission_ids

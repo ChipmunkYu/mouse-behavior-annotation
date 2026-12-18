@@ -18,14 +18,14 @@ const unordered: Category = { id: 7, project_id: 1, group: "社交", name: "测�
 const roleBased: Category = { ...unordered, id: 8, name: "角色类别", participant_mode: "role_based", mouse_count_min: 2, role_definitions: [{ key: "role_project_actor", name: "发起鼠", min_count: 1, max_count: 1, role_sort_order: 0 }, { key: "role_project_target", name: "接受鼠", min_count: 1, max_count: 1, role_sort_order: 1 }] };
 const video: Video = { id: 4, project_id: 1, filename: "clip.mp4", source: "heuristic", judgment_status: "pending", status: "ready", playback_status: "ready", created_at: "2026-11-09", annotation_revision: 1, detection_import_revision: 1, identity_revision: 0, workflow_status: "draft", submission_annotations: [], fps: 30 };
 const project: Project = { id: 1, name: "测试项目", role: "member", membership_id: 1, can_review: true, created_at: "2026-11-09", status: "active", category_scheme_version: 1, category_scheme_locked_at: "2026-11-09" };
-function pending(): Judgment { return { video_id: 4, source: "heuristic", workflow_status: "draft", judgment_status: "pending", annotation_revision: 1, detection_import_revision: 1, identity_revision: 0, input: { behavior: "测试类别", mouse_ids: [12, 31], participants: [{ actor_id: 12 }], frame_range: { start: 15, end: 74 }, time_range: { start: 0.5, end: 2.5 } }, selection: null, submission_id: null, decision_revision: 0 }; }
-function reviewJudgment(): Judgment { return { ...pending(), workflow_status: "submitted", judgment_status: "usable", submission_id: 42, decision_revision: 3, selection: { annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } }; }
+function pending(): Judgment { return { video_id: 4, source: "heuristic", workflow_status: "draft", judgment_status: "pending", annotation_revision: 1, detection_import_revision: 1, identity_revision: 0, input: { frame_count: 90, behavior: "测试类别", mouse_ids: [12, 31], participants: [{ actor_id: 12 }], frame_range: { start: 15, end: 74 }, time_range: { start: 0.5, end: 2.5 } }, selection: null, submission_id: null, decision_revision: 0 }; }
+function reviewJudgment(): Judgment { return { ...pending(), workflow_status: "submitted", judgment_status: "usable", submission_id: 42, decision_revision: 3, selection: { start_frame: 15, end_frame: 74, annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } }; }
 let root: Root;
 let container: HTMLDivElement;
 
-async function render(review = false, onChanged = vi.fn().mockResolvedValue(undefined)) {
+async function render(review = false, onChanged = vi.fn().mockResolvedValue(undefined), pid = 1) {
   const router = createMemoryRouter([
-    { path: "/", element: <HeuristicJudgmentPanel projectId={1} video={video} project={project} review={review} onChanged={onChanged} /> },
+    { path: "/", element: <HeuristicJudgmentPanel projectId={pid} video={video} project={project} review={review} onChanged={onChanged} /> },
     { path: "/projects/:projectId/annotate/:videoId", element: <div>下一个判断页</div> },
   ]);
   await act(async () => root.render(<RouterProvider router={router} />));
@@ -75,7 +75,7 @@ beforeEach(() => {
     const value = await results[results.length - 1]?.value;
     mocks.getJudgment.mockResolvedValue({ ...value, workflow_status: "submitted", submission_id: 42 });
   });
-  mocks.putJudgment.mockImplementation(async (_pid, _vid, input) => ({ ...pending(), judgment_status: input.judgment_status, workflow_status: input.judgment_status === "unusable" ? "unusable" : "draft", annotation_revision: 2, selection: input.judgment_status === "unusable" ? null : { annotation_id: 10, category_id: input.category_id, mouse_ids: input.mouse_ids ?? [12, 31], participant_roles: input.participant_roles } }));
+  mocks.putJudgment.mockImplementation(async (_pid, _vid, input) => ({ ...pending(), judgment_status: input.judgment_status, workflow_status: input.judgment_status === "unusable" ? "unusable" : "draft", annotation_revision: 2, selection: input.judgment_status === "unusable" ? null : { annotation_id: 10, start_frame: input.start_frame ?? 15, end_frame: input.end_frame ?? 74, category_id: input.category_id, mouse_ids: input.mouse_ids ?? [12, 31], participant_roles: input.participant_roles } }));
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -97,7 +97,7 @@ describe('初始建议安全预填', () => {
   });
 
   it('selection优先；非首次draft+pending不消费input', () => {
-    const selection = { annotation_id: 1, category_id: 999, mouse_ids: [31], participant_roles: { saved_key: [31] } };
+    const selection = { annotation_id: 1, start_frame: 15, end_frame: 74, category_id: 999, mouse_ids: [31], participant_roles: { saved_key: [31] } };
     expect(draft({}, [contact], { selection })).toEqual({ categoryId: 999, mouseIds: [31], roles: { saved_key: [31] } });
     for (const value of [{ workflow_status: 'rejected' }, { workflow_status: 'submitted' }, { judgment_status: 'usable' as const }]) expect(draft({}, [contact], value)).toEqual({ categoryId: null, mouseIds: [], roles: {} });
   });
@@ -455,7 +455,7 @@ describe("启发式判断面板", () => {
     let resolve!: (value: Judgment) => void;
     mocks.getJudgment.mockImplementationOnce(() => new Promise<Judgment>((done) => { resolve = done; }));
     await click('刷新上下文');
-    await act(async () => resolve({ ...pending(), selection: { annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } }));
+    await act(async () => resolve({ ...pending(), selection: { start_frame: 15, end_frame: 74, annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } }));
     expect(container.querySelectorAll('.mouse-id-item.selected')).toHaveLength(1);
     expect(container.querySelector('[aria-label="当前行为摘要"]')?.textContent).toContain('Track 31');
     expect(container.querySelector('[aria-label="当前行为摘要"]')?.textContent).not.toContain('Track 12');
@@ -489,7 +489,7 @@ describe("启发式判断面板", () => {
     const category = { ...roleBased, name: 'Approach', role_definitions: roleBased.role_definitions.map((role, index) => ({ ...role, name: index ? 'Approached' : 'Approaching' })) };
     const value: Judgment = { ...pending(), input: { ...pending().input, behavior: 'approach', actor_id: 31, target_id: 12 } };
     mocks.listCategories.mockResolvedValue([unordered, category]);
-    mocks.getJudgment.mockResolvedValue({ ...value, selection: { annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } });
+    mocks.getJudgment.mockResolvedValue({ ...value, selection: { start_frame: 15, end_frame: 74, annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } });
     await render();
     expect(container.querySelector('select')?.value).toBe('7');
     expect(container.querySelector('[aria-label="当前行为摘要"]')?.textContent).toBe('行为类别：测试类别参与对象：Track 12');
@@ -531,7 +531,7 @@ describe("启发式判断面板", () => {
   });
 
   it("复核同面板直接改角色，用当前快照 CAS 保存并触发父页刷新（允许自审）", async () => {
-    const submitted: Judgment = { ...pending(), workflow_status: "submitted", judgment_status: "usable", submission_id: 42, decision_revision: 3, selection: { annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } };
+    const submitted: Judgment = { ...pending(), workflow_status: "submitted", judgment_status: "usable", submission_id: 42, decision_revision: 3, selection: { start_frame: 15, end_frame: 74, annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } };
     mocks.getJudgment.mockResolvedValue(submitted);
     mocks.putJudgment.mockResolvedValue({ ...submitted, submission_id: 43, decision_revision: 0, annotation_revision: 2 });
     const refreshed = vi.fn().mockResolvedValue(undefined);
@@ -554,7 +554,7 @@ describe("启发式判断面板", () => {
   });
 
   it("split 歧义先预览，显式确认后才提交，包含判断 CAS 和确认后的参与关系", async () => {
-    const usable = { ...pending(), judgment_status: "usable" as const, selection: { annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } };
+    const usable = { ...pending(), judgment_status: "usable" as const, selection: { start_frame: 15, end_frame: 74, annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } };
     mocks.getJudgment.mockResolvedValue(usable);
     mocks.checkIdentityEdit.mockResolvedValue({ operation: "split", new_display_track_id: 32, participant_confirmation_required: true, proposed_selection: null });
     await render();
@@ -571,7 +571,7 @@ describe("启发式判断面板", () => {
   });
 
   it("已完成复核完全只读，不提供修改、ID执行或重新打开", async () => {
-    mocks.getJudgment.mockResolvedValue({ ...pending(), workflow_status: "approved", judgment_status: "usable", submission_id: 43, selection: { annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } });
+    mocks.getJudgment.mockResolvedValue({ ...pending(), workflow_status: "approved", judgment_status: "usable", submission_id: 43, selection: { start_frame: 15, end_frame: 74, annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } });
     await render(true);
     expect(container.querySelector("select")?.closest("fieldset")?.disabled).toBe(true);
     expect(container.textContent).toContain("只读，不可重新打开或恢复");
@@ -582,7 +582,7 @@ describe("启发式判断面板", () => {
   });
 
   it("保存冲突刷新CAS而保留选择，不自动重试或提交", async () => {
-    const usable: Judgment = { ...pending(), judgment_status: "usable", annotation_revision: 5, selection: { annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } };
+    const usable: Judgment = { ...pending(), judgment_status: "usable", annotation_revision: 5, selection: { start_frame: 15, end_frame: 74, annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } };
     mocks.getJudgment.mockResolvedValue(usable);
     mocks.putJudgment.mockRejectedValueOnce(new ApiError(409, "版本冲突"));
     await render();
@@ -603,7 +603,7 @@ describe("启发式判断面板", () => {
     await act(async () => { button.click(); button.click(); });
     expect(mocks.putJudgment).toHaveBeenCalledOnce();
     expect(button.disabled).toBe(true);
-    const saved: Judgment = { ...pending(), judgment_status: "usable", annotation_revision: 9, selection: { annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } };
+    const saved: Judgment = { ...pending(), judgment_status: "usable", annotation_revision: 9, selection: { start_frame: 15, end_frame: 74, annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {} } };
     await act(async () => resolve(saved));
     expect(mocks.submitVideoForReview).toHaveBeenCalledWith(1, 4, judgmentVersions(saved));
     expect(container.querySelectorAll('.mouse-id-item.selected')).toHaveLength(1);
@@ -717,4 +717,43 @@ describe("启发式判断面板", () => {
     expect(mocks.createVideoReview).not.toHaveBeenCalled();
     expect(button.disabled).toBe(false);
   });
+});
+
+it.each([false, true])("Project 2 调整攻击范围并确认短区间 review=%s", async review => {
+  const state = pending();
+  state.input.frame_count = 90;
+  state.selection = { annotation_id: 10, category_id: 7, mouse_ids: [12], participant_roles: {}, start_frame: 10, end_frame: 70 };
+  if (review) Object.assign(state, { workflow_status: "submitted", submission_id: 42 });
+  mocks.getJudgment.mockResolvedValue(state);
+  mocks.listCategories.mockResolvedValue([{ ...unordered, name: "攻击" }]);
+  await render(review, undefined, 2);
+  const [start, end] = container.querySelectorAll<HTMLInputElement>('input[type="number"]');
+  expect(start.value).toBe("10");
+  const player = container.querySelector("video")!;
+  player.currentTime = 3;
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyD" })); });
+  expect(end.value).toBe("89");
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowLeft" })); });
+  await click("设置开始 [S]");
+  expect(start.value).toBe("88");
+  async function change(input: HTMLInputElement, value: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  const save = review ? "保存修改并刷新快照" : "保存修改";
+  await change(start, "0");
+  await change(end, "90");
+  await click(save);
+  expect(mocks.putJudgment).not.toHaveBeenCalled();
+  await change(end, "13");
+  mocks.confirm.mockResolvedValueOnce(false);
+  await click(save);
+  expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "攻击区间不足 0.5 秒" }));
+  expect(mocks.putJudgment).not.toHaveBeenCalled();
+  await change(end, "14");
+  await click(save);
+  expect(mocks.confirm).toHaveBeenCalledTimes(1);
+  expect(mocks.putJudgment).toHaveBeenCalledWith(2, 4, expect.objectContaining({ start_frame: 0, end_frame: 14 }));
 });

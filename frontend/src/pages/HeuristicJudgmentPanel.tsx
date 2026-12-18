@@ -48,7 +48,12 @@ export function judgmentSelectionError(category: Category | undefined, mouseIds:
   return null;
 }
 
-type JudgmentDraft = { categoryId: number | null; mouseIds: number[]; roles: Record<string, number[]> };
+type JudgmentDraft = { interval?: Interval; categoryId: number | null; mouseIds: number[]; roles: Record<string, number[]> };
+type Interval = { start: number; end: number };
+function savedInterval(value: Judgment): Interval {
+  return { start: value.selection?.start_frame ?? value.input.frame_range.start,
+    end: value.selection?.end_frame ?? value.input.frame_range.end };
+}
 const labelKey = (label: string) => label.trim().toLowerCase().replace(/[\s_-]+/g, "_");
 // Explicit expert aliases, including the production Project 2 display names; never category IDs or role keys.
 const behaviorAliases = [
@@ -215,17 +220,42 @@ export default function HeuristicJudgmentPanel({ projectId: pid, video, project,
   useEffect(() => {
     if (!judgment || media.status !== "ready" || !videoRef.current || initialSeekDone.current) return;
     const requested = searchParams.get("t");
-    const time = requested != null && Number.isFinite(Number(requested)) ? Number(requested) : judgment.input.time_range.start;
+    const time = requested != null && Number.isFinite(Number(requested)) ? Number(requested) : savedInterval(judgment).start / (video.fps || 30);
     videoRef.current.currentTime = Math.max(0, Math.min(videoRef.current.duration || time, time));
     setCurrentTime(videoRef.current.currentTime); initialSeekDone.current = true;
-  }, [judgment, media.status, searchParams]);
+  }, [judgment, media.status, searchParams, video.fps]);
   const category = categories.find((item) => item.id === categoryId);
   const terminal = judgment?.workflow_status === "approved" || judgment?.workflow_status === "unusable";
   const submitted = judgment?.workflow_status === "submitted";
   const contextReady = loadedKey === refreshKey;
   const canEdit = Boolean(!disabled && contextReady && judgment && project && !terminal && (submitted ? review && project.can_review : ["draft", "rejected"].includes(judgment.workflow_status)));
-  const selectionError = judgmentSelectionError(category, mouseIds, roles);
-  const frame = Math.max(0, Math.floor(currentTime * (video.fps || 30)));
+  const [interval, setIntervalDraft] = useState<Interval>({ start: 0, end: 1 });
+  const fps = video.fps || 30;
+  const last = (judgment?.input.frame_count ?? Number.MAX_SAFE_INTEGER) - 1;
+  const frameAt = (time: number) => Math.min(last, Math.max(0, Math.floor(time * fps + 1e-7)));
+  const frame = frameAt(currentTime);
+  // Read the player directly when marking between browser timeupdate events.
+  const markFrame = () => frameAt(videoRef.current?.currentTime ?? currentTime);
+  const editableRange = pid === 2 && workspaceMode === "behavior" && canEdit && !busy && !preview && !!judgment?.input.frame_count;
+  const { start, end } = interval;
+  const validRange = Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start < end && end <= last;
+  const selectionError = !validRange ? "请在片内选择至少连续两帧" : judgmentSelectionError(category, mouseIds, roles);
+  const endpoints = pid === 2 ? { start_frame: start, end_frame: end } : {};
+
+  function changeEndpoint(key: keyof Interval, value: number) {
+    if (!editableRange) return;
+    const next = { ...interval, [key]: value };
+    setIntervalDraft(next);
+    changed({ interval: next });
+  }
+
+  async function confirmInterval() {
+    if (!judgment || !category || pid !== 2) return true;
+    const saved = savedInterval(judgment);
+    const attack = behaviorAliases.some(group => group[0] === "attack" && group.includes(labelKey(category.name)));
+    if (!attack || (saved.start === start && saved.end === end) || (end - start + 1) / fps >= 0.5) return true;
+    return confirm({ title: "攻击区间不足 0.5 秒", message: "已选择帧 " + start + "–" + end + "，确认保留这个区间吗？", confirmLabel: "确认保留" });
+  }
   const timelineDuration = duration > 0 ? duration : video.duration && video.duration > 0 ? video.duration : null;
 
   function togglePlay() {
@@ -239,18 +269,27 @@ export default function HeuristicJudgmentPanel({ projectId: pid, video, project,
   function step(direction: -1 | 1, frames = 1) {
     const element = videoRef.current;
     if (!element) return;
-    const fps = video.fps && video.fps > 0 ? video.fps : 30;
-    element.currentTime = Math.min(Math.max(0, element.currentTime + direction * frames / fps), element.duration || Number.MAX_VALUE);
+    const next = Math.min(last, Math.max(0, frameAt(element.currentTime) + direction * frames));
+    element.currentTime = Math.min(next / fps, element.duration || Number.MAX_VALUE);
+    setCurrentTime(element.currentTime);
   }
 
   function seekTo(time: number) {
     const element = videoRef.current;
-    if (element) element.currentTime = Math.min(Math.max(0, time), element.duration || time);
+    if (element) {
+      element.currentTime = Math.min(Math.max(0, time), element.duration || time);
+      setCurrentTime(element.currentTime);
+    }
   }
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (media.status !== "ready" || document.querySelector(".modal-overlay") || (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, button, [contenteditable=true]"))) return;
+      if (editableRange && (event.code === "KeyS" || event.code === "KeyD") && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        changeEndpoint(event.code === "KeyS" ? "start" : "end", markFrame());
+        return;
+      }
       if (!["Space", "ArrowLeft", "ArrowRight"].includes(event.code)) return;
       event.preventDefault();
       if (event.repeat) return;
@@ -259,10 +298,11 @@ export default function HeuristicJudgmentPanel({ projectId: pid, video, project,
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [media.status, video.fps]);
+  });
 
   const applyJudgment = useCallback((value: Judgment, draft?: JudgmentDraft) => {
     retainedDraft.current = null;
+    setIntervalDraft(savedInterval(value));
     setJudgment(value); setCategoryId(draft ? draft.categoryId : value.selection?.category_id ?? null);
     setMouseIds(draft ? draft.mouseIds : value.selection?.mouse_ids ?? []); setRoles(draft ? draft.roles : value.selection?.participant_roles ?? {});
     setDirty(false); setPreview(null); setExplicitConfirmation(false);
@@ -279,6 +319,7 @@ export default function HeuristicJudgmentPanel({ projectId: pid, video, project,
     initialized.current = true;
     applyJudgment(value, initial); setCategories(cats);
     if (draft && (["draft", "rejected"].includes(value.workflow_status) || (review && value.workflow_status === "submitted"))) {
+      if (draft.interval) setIntervalDraft(draft.interval);
       retainedDraft.current = draft; setCategoryId(draft.categoryId); setMouseIds(draft.mouseIds); setRoles(draft.roles); setDirty(true);
     }
     setTrackSummaries(tracks); setLoadedKey(refreshKey);
@@ -311,7 +352,7 @@ export default function HeuristicJudgmentPanel({ projectId: pid, video, project,
       if (error instanceof ApiError && error.status === 409) {
         // Refresh CAS without silently throwing away a user's participant edits.
         try {
-          retainedDraft.current = { categoryId, mouseIds, roles };
+          retainedDraft.current = { categoryId, mouseIds, roles, interval: retainedDraft.current?.interval };
           await load(); await onChanged?.(); setError(retainedDraft.current ? "状态已变化，已刷新；未保存的选择已保留，请核对后重试，未自动重试。" : "状态已变化，已刷新；当前结果只读，未自动重试。");
         }
         catch { setError("状态已变化，刷新失败；请刷新页面后再操作。"); setJudgment(null); }
@@ -355,13 +396,15 @@ export default function HeuristicJudgmentPanel({ projectId: pid, video, project,
 
   async function saveUsable() {
     if (!judgment || !category || selectionError || !canEdit) return;
-    await run(async () => saved(await putJudgment(pid, video.id, { judgment_status: "usable", ...judgmentSelection(category, mouseIds, roles), ...judgmentVersions(judgment) }), submitted ? "判断已更新；已生成新快照，请重新裁决。" : "已保存为可用，可提交复核。"));
+    if (!await confirmInterval()) return;
+    await run(async () => saved(await putJudgment(pid, video.id, { judgment_status: "usable", ...judgmentSelection(category, mouseIds, roles), ...endpoints, ...judgmentVersions(judgment) }), submitted ? "判断已更新；已生成新快照，请重新裁决。" : "已保存为可用，可提交复核。"));
   }
 
   async function pass() {
     if (!judgment || !category || selectionError || !canEdit || submitted || review || preview) return;
+    if (!await confirmInterval()) return;
     await run(async () => {
-      const value = await putJudgment(pid, video.id, { judgment_status: "usable", ...judgmentSelection(category, mouseIds, roles), ...judgmentVersions(judgment) });
+      const value = await putJudgment(pid, video.id, { judgment_status: "usable", ...judgmentSelection(category, mouseIds, roles), ...endpoints, ...judgmentVersions(judgment) });
       if (!mounted.current) return;
       applyJudgment(value);
       await submitVideoForReview(pid, video.id, judgmentVersions(value));
@@ -452,9 +495,22 @@ export default function HeuristicJudgmentPanel({ projectId: pid, video, project,
           {review ? <><button className="btn btn-primary" disabled={!canEdit || !submitted || !project?.can_review || busy || dirty || preview != null} onClick={() => void decideReview("approved")}>通过</button><button className="btn btn-danger" disabled={!canEdit || !submitted || !project?.can_review || busy || dirty || preview != null} onClick={() => void decideReview("unusable")}>不可用</button><button className="btn" disabled={!canEdit || !submitted || !project?.can_review || busy || dirty || preview != null || !reviewFeedback.trim()} onClick={() => void decideReview("rejected")}>退回</button></> : !submitted ? <><button className="btn btn-primary" disabled={busy || !!selectionError || preview != null} onClick={() => void pass()}>通过</button><button className="btn btn-danger" disabled={busy || preview != null} onClick={() => void markUnusable()}>不可用</button></> : null}
         </div> : null}
       </div>
-      {timelineDuration && timelineDuration > 0 ? <div style={{ padding: "0 10px 10px" }}><Timeline duration={timelineDuration} currentTime={currentTime} annotations={[]} categoryById={new Map(categories.map((item) => [item.id, item]))} draftStartTime={judgment.input.time_range.start} draftEndTime={judgment.input.time_range.end} draftStartFrame={judgment.input.frame_range.start} draftEndFrame={judgment.input.frame_range.end} draftColor={category?.color} onSeek={seekTo} /></div> : <div className="frame-preview" style={{ padding: "0 10px 10px", color: "var(--text-3)" }}>暂无时长信息，时间轴不可用（可在视频库中补充 duration 元数据）</div>}
+      {timelineDuration && timelineDuration > 0 ? <div style={{ padding: "0 10px 10px" }}><Timeline duration={timelineDuration} currentTime={currentTime} annotations={[]} categoryById={new Map(categories.map((item) => [item.id, item]))} draftStartTime={validRange ? start / fps : undefined} draftEndTime={validRange ? (end + 1) / fps : undefined} draftStartFrame={validRange ? start : undefined} draftEndFrame={validRange ? end : undefined} draftColor={category?.color} onSeek={seekTo} /></div> : <div className="frame-preview" style={{ padding: "0 10px 10px", color: "var(--text-3)" }}>暂无时长信息，时间轴不可用（可在视频库中补充 duration 元数据）</div>}
       {review && submitted ? <div className="field review-comment-field"><label htmlFor={`heuristic-review-feedback-${video.id}`}>退回原因（退回时必填）</label><textarea id={`heuristic-review-feedback-${video.id}`} className="textarea" rows={2} value={reviewFeedback} disabled={!canEdit || busy} placeholder="填写本次复核意见；退回必须说明原因" onChange={(event) => setReviewFeedback(event.target.value)} /></div> : null}
-      <div className="judgment-boundary" role="note">事件起止只读：帧 {judgment.input.frame_range.start}–{judgment.input.frame_range.end} · {formatTime(judgment.input.time_range.start)}–{formatTime(judgment.input.time_range.end)}。</div>
+      <div className="judgment-boundary" role="note">原预测：帧 {judgment.input.frame_range.start}–{judgment.input.frame_range.end} · {formatTime(judgment.input.time_range.start)}–{formatTime(judgment.input.time_range.end)}。人工区间：{validRange ? `帧 ${start}–${end}（${end - start + 1} 帧）` : "待调整"}</div>
+      {pid === 2 && workspaceMode === "behavior" && canEdit && judgment.input.frame_count ? <fieldset disabled={!editableRange} className="field-row">
+        <legend>片内帧范围 0–{last}（含首尾）</legend>
+        {(["start", "end"] as const).map(key => <div className="field" key={key}>
+          <label>{key === "start" ? "开始帧" : "结束帧"}
+            <input className="input" type="number" step={1} min={0} max={last}
+              value={Number.isFinite(interval[key]) ? interval[key] : ""}
+              onChange={event => changeEndpoint(key, event.currentTarget.valueAsNumber)} />
+          </label>
+          <button className="btn btn-sm" disabled={media.status !== "ready"} onClick={event => {
+            event.currentTarget.blur(); changeEndpoint(key, markFrame());
+          }}>{key === "start" ? "设置开始 [S]" : "设置结束 [D]"}</button>
+        </div>)}
+      </fieldset> : null}
     </Card>
     </section>
     <aside className="annotate-side judgment-side" aria-label="判断工作栏">

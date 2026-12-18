@@ -483,6 +483,8 @@ class JudgmentSelectionIn(BaseModel):
 
 
 class JudgmentPut(ReviewSubmissionContextIn):
+    start_frame: Optional[StrictNonNegativeBusinessInt] = None
+    end_frame: Optional[StrictNonNegativeBusinessInt] = None
     judgment_status: Literal["usable", "unusable"]
     expected_annotation_revision: StrictPositiveBusinessInt
     base_detection_import_revision: StrictPositiveBusinessInt
@@ -495,7 +497,10 @@ class JudgmentPut(ReviewSubmissionContextIn):
 
     @model_validator(mode="after")
     def selection_for_usable(self):
-        selection_fields = {"category_id", "mouse_ids", "participant_roles"}
+        frames = {"start_frame", "end_frame"}
+        if frames & self.model_fields_set and (self.start_frame is None or self.end_frame is None):
+            raise ValueError("Both frame endpoints are required")
+        selection_fields = {"category_id", "mouse_ids", "participant_roles"} | frames
         if self.judgment_status == "unusable" and selection_fields & self.model_fields_set:
             raise ValueError("unusable does not accept a selection")
         if self.judgment_status == "usable" and self.category_id is None:
@@ -504,6 +509,8 @@ class JudgmentPut(ReviewSubmissionContextIn):
 
 
 class JudgmentSelectionOut(BaseModel):
+    start_frame: int
+    end_frame: int
     annotation_id: int
     category_id: int
     mouse_ids: list[int]
@@ -521,6 +528,7 @@ class JudgmentTimeRangeOut(BaseModel):
 
 
 class JudgmentSuggestionOut(BaseModel):
+    frame_count: int
     behavior: Optional[str] = None
     canonical_behavior: Optional[str] = None
     confidence: Optional[str] = None

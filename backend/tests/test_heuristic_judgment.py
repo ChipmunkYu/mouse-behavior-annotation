@@ -15,7 +15,7 @@ from app.models import Annotation, Clip, Review, Submission, Video, VideoImportB
 from tests.conftest import auth_headers
 
 
-def setup_project(ctx):
+def setup_project(ctx, name="heuristic"):
     headers = auth_headers(ctx.client)
     categories = [dict(name="one", group="test", color="#808080", sort_order=0,
                        participant_mode="unordered", role_definitions=[], mouse_count_min=1),
@@ -23,7 +23,7 @@ def setup_project(ctx):
                        participant_mode="role_based", role_definitions=[
                            dict(name="actor", min_count=1, max_count=1, role_sort_order=0),
                            dict(name="target", min_count=1, max_count=1, role_sort_order=1)])]
-    r = ctx.client.post("/api/projects", json=dict(name="heuristic", categories=categories), headers=headers)
+    r = ctx.client.post("/api/projects", json=dict(name=name, categories=categories), headers=headers)
     assert r.status_code == 201, r.text
     pid = r.json()["id"]
     r = ctx.client.post(f"/api/projects/{pid}/category-scheme/lock", json={"expected_version": 0}, headers=headers)
@@ -87,8 +87,8 @@ def get(ctx, base, headers):
     return r.json()
 
 
-def save(ctx, base, headers, category, *, state=None, ids=None, roles=None):
-    payload = dict(judgment_status="usable", category_id=category["id"], **context(state or get(ctx, base, headers)))
+def save(ctx, base, headers, category, *, state=None, ids=None, roles=None, **frames):
+    payload = dict(judgment_status="usable", category_id=category["id"], **context(state or get(ctx, base, headers)), **frames)
     if roles is not None:
         payload["participant_roles"] = roles
     else:
@@ -355,6 +355,16 @@ def test_split_confirmation_undo_cas_and_after_image(media_ctx):
     assert r.status_code == 200, r.text
     edit = r.json()
     assert edit["selection"]["mouse_ids"] == [1, 3] and edit["identity_revision"] == 1
+    # 0024 前的撤销记录不含帧区间。
+    from app.models import DraftIdentityEdit
+    with ctx.session_factory() as db:
+        historical = db.get(DraftIdentityEdit, edit["edit_id"])
+        params = copy.deepcopy(historical.params)
+        for image in params["heuristic_selection"].values():
+            image.pop("start_frame")
+            image.pop("end_frame")
+        historical.params = params
+        db.commit()
     current = get(ctx, base, headers)
     r = ctx.client.post(f"{base}/identity-edits/{edit['edit_id']}/revert", json=context(current), headers=headers)
     assert r.status_code == 200, r.text
@@ -799,3 +809,97 @@ def test_terminal_judgment_still_rejects_decision_reset(media_ctx, terminal):
     assert r.status_code == 409 and r.json()["detail"]["code"] == "heuristic_completed_locked", r.text
     assert get(ctx, base, headers) == before
     assert ctx.client.get(base + "/review-state", headers=headers).json() == review_before
+
+
+def test_project2_interval_validation_and_review(media_ctx):
+    ctx = media_ctx
+    setup_project(ctx, "manual")
+    headers, pid, cats = setup_project(ctx)
+    assert pid == 2
+    _, result = upload(ctx, headers, pid)
+    base = f"/api/projects/{pid}/videos/{result['video_id']}"
+    state = save(ctx, base, headers, cats[0])
+    assert state["input"]["frame_count"] == 10
+    ctx.add_member(pid, ctx.create_user("other"))
+    other = auth_headers(ctx.client, "other", "pw123")
+
+    def adjust(current, actor=headers, **frames):
+        return ctx.client.put(base + "/judgment", headers=actor, json=dict(
+            **context(current), judgment_status="usable", category_id=cats[0]["id"], mouse_ids=[1], **frames))
+
+    assert adjust(state, other, start_frame=0, end_frame=9).status_code == 403
+    assert adjust(state, start_frame=1).status_code == 422
+    for start, end in [(-1, 2), (2, 10), (4, 4), (6, 5), (True, 4), (0, None)]:
+        assert adjust(state, start_frame=start, end_frame=end).status_code == 422
+    assert get(ctx, base, headers) == state
+    saved = save(ctx, base, headers, cats[0], start_frame=3, end_frame=4)
+    assert adjust(state, start_frame=0, end_frame=9).status_code == 409
+    assert save(ctx, base, headers, cats[0]) == saved
+    preview = ctx.client.post(base + "/identity-edits/check", headers=headers, json=dict(
+        operation="split", track_ids=[1], frame=5, **context(saved)))
+    assert preview.status_code == 200, preview.text
+    assert not preview.json()["participant_confirmation_required"]
+    submitted = submit(ctx, base, headers)
+    assert adjust(submitted, other, start_frame=0, end_frame=9).status_code == 403
+    updated = save(ctx, base, headers, cats[0], start_frame=0, end_frame=9)
+    assert updated["submission_id"] != submitted["submission_id"]
+    assert updated["input"]["frame_range"] == {"start": 2, "end": 7}
+    approve(ctx, base, headers)
+    assert adjust(updated, start_frame=1, end_frame=8).status_code == 409
+
+
+def test_project2_adjusted_review_increment_after_official_baseline(media_ctx):
+    ctx = media_ctx
+    setup_project(ctx, "manual")
+    headers, pid, cats = setup_project(ctx)
+    project = f"/api/projects/{pid}"
+    export = project + "/export"
+    _, first = upload(ctx, headers, pid)
+    base = f"{project}/videos/{first['video_id']}"
+    save(ctx, base, headers, cats[0])
+    submit(ctx, base, headers)
+    approve(ctx, base, headers)
+    full = ctx.client.post(export, headers=headers, json={"source": "heuristic", "purpose": "建立基线"})
+    assert full.status_code == 201 and full.json()["status"] == "succeeded", full.text
+    baseline = full.json()["id"]
+    assert ctx.client.put(export + "/baseline", headers=headers, json={"job_id": baseline}).status_code == 200
+
+    content = files()
+    content["video"] = b"SECOND-INPUT-MP4-BYTES"
+    _, second = upload(ctx, headers, pid, content)
+    base = f"{project}/videos/{second['video_id']}"
+    save(ctx, base, headers, cats[0], start_frame=3, end_frame=4)
+    submitted = submit(ctx, base, headers)
+    reviewed = save(ctx, base, headers, cats[0], state=submitted, start_frame=1, end_frame=8)
+    assert reviewed["submission_id"] != submitted["submission_id"]
+    approve(ctx, base, headers)
+    history = export + "/history?source=heuristic"
+    page = ctx.client.get(history, headers=headers).json()
+    assert page["official_baseline_id"] == baseline and page["increment_count"] == 1
+    delta = ctx.client.post(export, headers=headers, json=dict(
+        source="heuristic", purpose="调帧增量", baseline_id=page["official_baseline_id"]))
+    assert delta.status_code == 201 and delta.json()["status"] == "succeeded", delta.text
+    page = ctx.client.get(history, headers=headers).json()
+    item = page["items"][0]
+    assert page["official_baseline_id"] == item["baseline_id"] == baseline
+    assert item["id"] == delta.json()["id"] and item["clip_count"] == 1 and item["can_baseline"]
+    response = ctx.client.get(f"{export}/history/{item['id']}/download", headers=headers)
+    assert response.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        names = [n for n in archive.namelist() if not n.endswith("/")]
+        assert len(names) == 4
+        data = {n.rsplit("/", 1)[-1]: archive.read(n) for n in names}
+    assert data["clip.mp4"] == content["video"] and not ctx.processor.clip_calls
+    ann = json.loads(data["annotation.json"])
+    assert ann["frame_range"] == dict(start=1, end=8)
+    assert ann["time_range"] == dict(start=0.1, end=0.9)
+    meta = json.loads(data["metadata.json"])
+    assert meta["prediction"] == dict(frame_range=dict(start=2, end=7), annotation=dict(
+        start_frame=102, end_frame=107, start_time=10.2, end_time=10.8))
+    assert meta["source"]["annotation"] == dict(start_frame=101, end_frame=108, start_time=10.1, end_time=10.9)
+    assert meta["source"]["clip"] == dict(start_frame=100, end_frame=109, start_time=10, end_time=11)
+    assert meta["clip"]["frame_count"] == 10 and meta["clip"]["fps"] == 10
+    tracks = json.loads(data["tracks.json"])
+    assert [row["frame"] for row in tracks] == list(range(10))
+    for row, original in zip(tracks, content["tracks"]):
+        assert row["detections"][0]["keypoints"] == original["detections"][0]["keypoints"]
